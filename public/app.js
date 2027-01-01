@@ -22,7 +22,8 @@ let items, data, stations = [], quests = [], needs = new Map(), past = new Map()
 const worker = new Worker('worker.js', { type: 'module' });
 let ready = false, busy = false, stream = null, counter = null, last = null, pip = null, stopFrames = null;
 
-const say = (text, bad = false) => { $('status').textContent = text; $('status').classList.toggle('bad', bad); };
+const mirror = (text) => { const n = pip?.document.getElementById('pipstatus'); if (n) n.textContent = text; };
+const say = (text, bad = false) => { $('status').textContent = text; $('status').classList.toggle('bad', bad); if (!qscan) mirror(text); };
 
 async function load() {
   try {
@@ -68,14 +69,14 @@ function refresh() {
 }
 
 /* ---------- scanning ---------- */
-let backdrop = null; // the picture the current result belongs to
+let backdrop = null, incoming = null; // the picture the current result belongs to, and the one being read
 
 function send(bitmap, still = false) {
   if (!ready || busy) { bitmap.close(); return; }
   busy = true;
   createImageBitmap(bitmap).then((copy) => {
-    backdrop?.close?.();
-    backdrop = copy;
+    incoming?.close?.();
+    incoming = copy;
     worker.postMessage({ type: 'frame', frame: bitmap, still }, [bitmap]);
   }).catch(() => { busy = false; bitmap.close(); });
 }
@@ -85,11 +86,39 @@ worker.onmessage = ({ data: msg }) => {
   if (msg.type === 'ready') { ready = true; for (const id of ['share', 'file', 'qscan', 'qfiles']) $(id).disabled = false; say('Ready.'); }
   else if (msg.type === 'error') say(msg.message, true);
   else if (msg.type === 'tick') tick();
-  else if (msg.type === 'result') { busy = false; last = msg; if (counter && !counter.finished && !msg.still) counter.add(msg.cells, msg.pitch); show(msg); }
+  else if (msg.type === 'result') {
+    busy = false;
+    // on a shared screen everything else passes by as well: keep the last stash
+    if (wholeScreen && stream && !msg.still && last && !msg.cells.some((c) => c.m)) { incoming?.close?.(); incoming = null; if (!qscan) say('No stash on the screen right now. This is the last one seen.'); return; }
+    last = msg;
+    backdrop?.close?.();
+    backdrop = incoming;
+    incoming = null;
+    if (counter && !counter.finished && !msg.still) counter.add(msg.cells, msg.pitch);
+    show(msg);
+  }
 };
 
 let grab = null;
-async function tick() { if (!stream || busy || !grab) return; const f = await grab(); if (f) (qscan ? readFrame(f) : send(f)); }
+// With one screen the picture stops in two ways: a minimised game sends nothing, and with the whole screen shared
+// this page covers the game. Both keep the last result and say so, instead of passing off an old picture as new.
+let lastFrame = 0, wholeScreen = false, held = false;
+function hold() {
+  // with a second screen the page does not cover the game
+  if (wholeScreen && document.hasFocus() && !screen.isExtended) return 'Paused while you look at this page. This is the last stash seen before you switched. Go back to the game to continue.';
+  const age = Math.round((performance.now() - lastFrame) / 1000), muted = stream.getVideoTracks()[0]?.muted;
+  if (!lastFrame || age < (muted ? 2 : 10)) return '';
+  const fix = wholeScreen ? '' : ' Set Tarkov to Borderless, or press Stop sharing and share your entire screen instead.';
+  return muted ? `The game sends no picture, probably because it is minimised. What you see here is ${age} seconds old.${fix}` : `The picture has not changed for ${age} seconds. If you did change something in the game, it is minimised or covered.${fix}`;
+}
+async function tick() {
+  if (!stream || busy || !grab) return;
+  const why = hold();
+  if (why) { held = true; if (qscan) { qscan.status = why; renderScan(); } else say(why); return; }
+  if (held) { held = false; if (!qscan) say('The picture is back.'); }
+  const f = await grab();
+  if (f) (qscan ? readFrame(f) : send(f));
+}
 
 async function share() {
   if (!navigator.mediaDevices?.getDisplayMedia) return say('This browser cannot share a window. Use Chrome, Edge or Firefox on a PC.', true);
@@ -101,17 +130,21 @@ async function share() {
   }
   const track = stream.getVideoTracks()[0];
   track.addEventListener('ended', stop);
+  wholeScreen = track.getSettings?.().displaySurface === 'monitor';
+  lastFrame = held = 0;
   if ('MediaStreamTrackProcessor' in window) {
     // keeps delivering frames while the game covers this page
     const reader = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader();
     let latest = null, alive = true;
-    (async () => { while (alive) { const { value, done } = await reader.read(); if (done) break; latest?.close(); latest = value; } latest?.close(); })().catch(() => {});
+    (async () => { while (alive) { const { value, done } = await reader.read(); if (done) break; latest?.close(); latest = value; lastFrame = performance.now(); } latest?.close(); })().catch(() => {});
     stopFrames = () => { alive = false; };
     grab = async () => { if (!latest) return null; const f = latest.clone(); try { return await createImageBitmap(f); } finally { f.close(); } };
   } else {
     const video = el('video', { srcObject: stream, muted: true, playsInline: true });
     await video.play();
     stopFrames = () => { video.srcObject = null; };
+    const seen = () => { lastFrame = performance.now(); if (video.srcObject) video.requestVideoFrameCallback?.(seen); };
+    video.requestVideoFrameCallback?.(seen);
     grab = async () => (video.videoWidth ? createImageBitmap(video) : null);
   }
   worker.postMessage({ type: 'rate', fps: Number(state.fps) });
@@ -329,6 +362,7 @@ function renderScan() {
   if (!qscan) return;
   const { scan, off, on } = qscan, doubt = scan.doubtful(), ticked = (q) => on.has(q.id) || (!off.has(q.id) && !doubt.has(q.id)), byId = new Map(quests.map((q) => [q.id, q]));
   $('qstatus').textContent = [qscan.note, qscan.status].filter(Boolean).join(' ');
+  mirror($('qstatus').textContent);
   $('qtraders').replaceChildren(...[...scan.passes].map(([t, p]) => el('li', {}, `${t}: ${p.show && p.open ? `both looks done, ${scan.running.get(t)?.size || 0} running quests seen. If you have more, scroll through once more without completed ones` : p.show ? 'now untick "Show completed"' : 'now tick "Show completed"'}`)));
   const found = scan.finished().map((id) => byId.get(id)).filter(Boolean).sort((a, b) => a.trader.localeCompare(b.trader) || a.name.localeCompare(b.name));
   const chosen = found.filter(ticked);
@@ -524,7 +558,7 @@ if ('documentPictureInPicture' in window) {
     pip.document.head.append(el('link', { rel: 'stylesheet', href: new URL('style.css', location.href).href }));
     pip.document.title = 'Quest items';
     pip.document.body.className = 'pip';
-    pip.document.body.append($('list'));
+    pip.document.body.append(Object.assign(pip.document.createElement('p'), { id: 'pipstatus', textContent: $('status').textContent }), $('list'));
     $('pop').textContent = 'Close pop-out';
     pip.addEventListener('pagehide', () => { $('panel').append(pip.document.getElementById('list')); pip = null; $('pop').textContent = 'Pop out list'; });
   };
