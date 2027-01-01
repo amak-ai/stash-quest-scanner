@@ -11,9 +11,18 @@ const COLORS = { keep: '#7ddc6f', fir: '#ff9440', loot: '#ffe14d', check: '#6fb8
 
 /* ---------- saved settings ---------- */
 const KEY = 'stash-quest-scanner';
-let saved = {};
-try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { /* start fresh */ }
-const state = { mode: 'regular', level: 0, faction: 'Any', kappa: false, keys: true, inverse: false, showdone: false, showpast: true, lootkeys: true, maybe: false, hideon: true, gear: false, fps: 2, ...saved, done: saved.done || {}, profile: saved.profile || {}, handed: saved.handed || {}, built: saved.built || {} };
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+// Progress per game mode: anything of the wrong kind is dropped, so a damaged or foreign entry cannot stop the page.
+const perMode = (v, good) => (isObj(v) ? Object.fromEntries(Object.entries(v).filter(([, x]) => good(x))) : {});
+const PROGRESS = { done: Array.isArray, handed: Array.isArray, profile: isObj, built: isObj };
+const readSaved = () => { try { const v = JSON.parse(localStorage.getItem(KEY)); return isObj(v) ? v : {}; } catch { return {}; } };
+const saved = readSaved(), DEFAULTS = { mode: 'regular', level: 0, faction: 'Any', kappa: false, keys: true, inverse: false, showdone: false, showpast: true, lootkeys: true, maybe: false, hideon: true, gear: false, fps: 2 };
+const state = { ...DEFAULTS };
+for (const [k, v] of Object.entries(DEFAULTS)) if (typeof saved[k] === typeof v || (k === 'fps' && Number(saved[k]))) state[k] = saved[k];
+if (![1, 2, 4].includes(Number(state.fps))) state.fps = DEFAULTS.fps;
+if (!['Any', 'USEC', 'BEAR'].includes(state.faction)) state.faction = DEFAULTS.faction;
+state.level = Math.max(0, state.level) || 0;
+for (const [k, good] of Object.entries(PROGRESS)) state[k] = perMode(saved[k], good);
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { /* private mode */ } };
 const doneSet = () => new Set(state.done[state.mode] || []);
 
@@ -22,29 +31,55 @@ let items, data, stations = [], quests = [], needs = new Map(), past = new Map()
 const worker = new Worker('worker.js', { type: 'module' });
 let ready = false, busy = false, stream = null, counter = null, last = null, pip = null, stopFrames = null;
 
+// on the public site there is nothing the visitor can run
+const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+const FIX = LOCAL ? 'Run "npm run update-data" in the project folder, then reload this page.' : 'Reload the page. If that does not help, try again in a few minutes.';
+const canShare = !!navigator.mediaDevices?.getDisplayMedia;
+const count = (n, one, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
+
+// Goals whose items are unknown would stop the page, and can appear while an update is being published.
+function dropUnknown(q, known) {
+  for (const [mode, list] of Object.entries(q.modes)) q.modes[mode] = list.map((t) => ({ ...t, needs: t.needs.map((n) => ({ ...n, items: n.items.filter((id) => known.has(id)) })).filter((n) => n.items.length) }));
+  for (const list of Object.values(q.hideout ?? {})) for (const s of list) for (const l of s.levels) l.needs = l.needs.filter((r) => known.has(r.item));
+}
+
 const say = (text, bad = false) => { $('status').textContent = text; $('status').classList.toggle('bad', bad); };
 
 async function load() {
   try {
-    const get = async (f, kind) => { const r = await fetch(`data/${f}`, { cache: 'no-cache' }); if (!r.ok) throw new Error('missing'); return r[kind](); };
-    const [i, q, prints] = await Promise.all([get('items.json', 'json'), get('quests.json', 'json'), get('prints.bin', 'arrayBuffer')]);
+    const get = async (f, kind, v = '') => { const r = await fetch(`data/${f}${v}`, { cache: 'no-cache' }); if (!r.ok) throw new Error('missing'); return r[kind](); };
+    // the three files belong together: the address of the other two changes with every update, so that no cache
+    // on the way can mix an old list with new pictures, which would name items wrongly
+    const q = await get('quests.json', 'json'), v = `?v=${encodeURIComponent(q.built)}`;
+    const [i, prints] = await Promise.all([get('items.json', 'json', v), get('prints.bin', 'arrayBuffer', v)]);
+    dropUnknown(q, new Set(i.map((it) => it.id)));
     items = i; data = q;
     $('built').textContent = `Quest data from ${new Date(q.built).toLocaleDateString()}.`;
     const w = q.wiki, wc = $('wikicheck');
-    wc.firstElementChild.textContent = w ? `Checked against the wiki (${w.quests} quests): ${w.addedQuests.length} quests and ${w.addedItems.length} quest items added from there${w.saved ? `. The wiki could not be read completely at the last update, so a copy from ${w.saved} was used` : ''}` : 'The wiki could not be reached at the last update, so quests come from tarkov.dev only';
+    wc.firstElementChild.textContent = w ? `Checked against the wiki (${w.quests} quests): ${count(w.addedQuests.length, 'quest')} and ${count(w.addedItems.length, 'quest item')} added from there${w.saved ? `. The wiki could not be read completely at the last update, so a copy from ${w.saved} was used` : ''}` : 'The wiki could not be reached at the last update, so quests come from tarkov.dev only';
     wc.lastElementChild.textContent = w ? `Added quests: ${w.addedQuests.join(', ') || 'none'}. Added items: ${w.addedItems.join(', ') || 'none'}.` : 'The next update tries again.';
     for (const o of $('mode').options) o.disabled = !data.modes[o.value];
-    if (!data.modes[state.mode]) state.mode = 'regular';
+    if (!Object.hasOwn(data.modes, state.mode)) state.mode = 'regular';
     $('mode').value = state.mode;
     refresh();
     worker.postMessage({ type: 'init', items: items.map(({ short, w, h }) => ({ short, w, h })), prints }, [prints]);
-  } catch {
-    say('Item data is missing. Run "npm run update-data" in the project folder, then reload this page.', true);
+  } catch (e) {
+    console.error(e);
+    say(`The item data could not be loaded. ${FIX}`, true);
   }
 }
 
-function refresh() {
-  save();
+// Lists are built anew after every change, which would throw keyboard users back to the top of the page.
+function refresh(store = true) {
+  const focused = document.activeElement, id = focused?.id, rows = [...document.querySelectorAll('#quests input')], at = rows.indexOf(focused);
+  render(store);
+  if (!id || focused.isConnected) return;
+  const again = $(id) ?? (at < 0 ? null : [...document.querySelectorAll('#quests input')].at(Math.min(at, document.querySelectorAll('#quests input').length - 1)));
+  again?.focus({ preventScroll: !!$(id) });
+}
+
+function render(store) {
+  if (store) save();
   if (!data) return;
   quests = data.modes[state.mode];
   $('maybebox').hidden = state.mode === 'regular';
@@ -70,37 +105,63 @@ function refresh() {
 /* ---------- scanning ---------- */
 let backdrop = null; // the picture the current result belongs to
 
+let opened = 0, waiting = null; // a screenshot opened while the scanner was still at work
+
 function send(bitmap, still = false) {
+  if (ready && busy && still) { waiting?.close(); waiting = bitmap; return; }
   if (!ready || busy) { bitmap.close(); return; }
   busy = true;
   createImageBitmap(bitmap).then((copy) => {
     backdrop?.close?.();
     backdrop = copy;
     worker.postMessage({ type: 'frame', frame: bitmap, still }, [bitmap]);
-  }).catch(() => { busy = false; bitmap.close(); });
+  }).catch(() => { bitmap.close(); idle(); });
+}
+function idle() {
+  busy = false;
+  const b = waiting;
+  waiting = null;
+  if (b) send(b, true);
 }
 
 worker.onerror = () => { busy = false; say('The scanner stopped unexpectedly. Reload the page.', true); };
 worker.onmessage = ({ data: msg }) => {
-  if (msg.type === 'ready') { ready = true; for (const id of ['share', 'file', 'qscan', 'qfiles']) $(id).disabled = false; say('Ready.'); }
-  else if (msg.type === 'error') say(msg.message, true);
+  if (msg.type === 'ready') { ready = true; for (const id of ['share', 'file', 'qscan', 'qfiles']) $(id).disabled = false; canShare ? say('Ready.') : say('This browser cannot share a window. Open this page in Chrome, Edge or Firefox on your gaming PC, or open a screenshot of your stash here.', true); }
+  else if (msg.type === 'error') say(`The item data does not fit together. ${FIX}`, true);
+  else if (msg.type === 'failed') { idle(); say(`This picture could not be read (${msg.message}).`, true); }
   else if (msg.type === 'tick') tick();
-  else if (msg.type === 'result') { busy = false; last = msg; if (counter && !counter.finished && !msg.still) counter.add(msg.cells, msg.pitch); show(msg); }
+  else if (msg.type === 'result') { busy = false; last = msg; if (counter && !counter.finished && !msg.still) counter.add(msg.cells, msg.pitch); show(msg); idle(); }
 };
 
-let grab = null;
-async function tick() { if (!stream || busy || !grab) return; const f = await grab(); if (f) (qscan ? readFrame(f) : send(f)); }
+let grab = null, picking = false;
+async function tick() {
+  if (!stream || busy || !grab) return;
+  const f = await grab().catch(() => null); // no picture at this moment, the next one will do
+  if (!f) return;
+  if (!stream || busy) return f.close();
+  // on the Scan page the stash is scanned, even while a quest scan is still open on the other page
+  qscan && $('view-scan').hidden ? readFrame(f) : send(f);
+}
 
 async function share() {
-  if (!navigator.mediaDevices?.getDisplayMedia) return say('This browser cannot share a window. Use Chrome, Edge or Firefox on a PC.', true);
+  if (!canShare) return say('This browser cannot share a window. Use Chrome, Edge or Firefox on a PC.', true);
+  if (picking || stream) return; // the picker is already open
+  picking = true;
+  try { await startSharing(); }
+  catch (e) { stop(); say(`Sharing failed: ${e.message}`, true); }
+  finally { picking = false; }
+}
+
+async function startSharing() {
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 10 }, width: { ideal: 7680 }, height: { ideal: 4320 } }, audio: false });
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 10 }, width: { ideal: 7680 }, height: { ideal: 4320 } }, audio: false, selfBrowserSurface: 'exclude' });
   } catch (e) {
     stream = null;
     return say(e.name === 'NotAllowedError' ? 'No window was shared.' : `Sharing failed: ${e.message}`, true);
   }
   const track = stream.getVideoTracks()[0];
-  track.addEventListener('ended', stop);
+  const mine = stream;
+  track.addEventListener('ended', () => { if (stream === mine) stop(); });
   if ('MediaStreamTrackProcessor' in window) {
     // keeps delivering frames while the game covers this page
     const reader = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader();
@@ -110,13 +171,15 @@ async function share() {
     grab = async () => { if (!latest) return null; const f = latest.clone(); try { return await createImageBitmap(f); } finally { f.close(); } };
   } else {
     const video = el('video', { srcObject: stream, muted: true, playsInline: true });
-    await video.play();
     stopFrames = () => { video.srcObject = null; };
+    await video.play();
+    if (stream !== mine) return;
     grab = async () => (video.videoWidth ? createImageBitmap(video) : null);
   }
   worker.postMessage({ type: 'rate', fps: Number(state.fps) });
   $('share').textContent = 'Stop sharing';
   $('count').hidden = false;
+  $('box').hidden = !counter;
   say('Open your stash in the game.');
 }
 
@@ -197,13 +260,14 @@ function advice(f, whole) {
 const roubles = (n) => `${Math.round(n / 1000).toLocaleString('en')}k roubles`;
 const whyLoot = (l) => `${l.marked ? 'Marked key. ' : ''}${l.where}${l.price ? `, about ${roubles(l.price)}` : ''}`;
 
+let listHtml = null;
 function renderList(found, whole, matches = []) {
   const listed = new Set(found.map((f) => f.item.id)), rich = new Map();
   for (const m of matches) { const it = items[m.i]; if (loot.has(it.id) && !listed.has(it.id)) { const e = rich.get(it.id) ?? rich.set(it.id, { item: it, n: 0, maybe: 0, alt: new Set() }).get(it.id); m.also.length ? e.maybe++ : e.n++; m.also.forEach((i) => e.alt.add(items[i].name)); } }
   const box = el('div');
   const [goods, keys, builds] = ['quest', 'key', 'build'].map((k) => found.filter((f) => f.group === k)), where = whole ? 'in the counted stash' : 'in view';
   if (goods.length || !found.length) box.append(el('h2', { className: 'listhead' }, `${goods.length} quest ${goods.length === 1 ? 'item' : 'items'} ${where}`));
-  if (found.length) box.append(el('p', { className: 'scope' }, whole ? `Counted: your stash${boxes.length ? ` and ${boxes.length} ${boxes.length === 1 ? 'container' : 'containers'}` : ''}.` : 'Only what is in the picture is counted. For your whole stash, press Count whole stash.'));
+  if (found.length) box.append(el('p', { className: 'scope' }, whole ? `Counted: your stash${boxes.length ? ` and ${boxes.length} ${boxes.length === 1 ? 'container' : 'containers'}` : ''}.` : `Only what is in the picture is counted. For your whole stash, ${stream ? '' : 'share the game window and '}press Count whole stash.`));
   if (!found.length && !rich.size) box.append(el('p', { className: 'empty' }, 'Nothing here is needed by your open quests or your hideout.'));
   for (const f of [...goods, ...keys, ...builds]) {
     if (f === builds[0]) box.append(el('h2', { className: 'listhead buildhead' }, `${builds.length} hideout ${builds.length === 1 ? 'item' : 'items'} ${where}`));
@@ -225,8 +289,12 @@ function renderList(found, whole, matches = []) {
     e.alt.size ? el('div', { className: 'note' }, `Could also be: ${[...e.alt].slice(0, 3).join(', ')}`) : null));
   const old = $('list') ?? pip?.document.getElementById('list');
   box.id = 'list';
-  const scroller = old.parentElement, top = scroller.scrollTop;
-  if (old.innerHTML !== box.innerHTML) { old.replaceWith(box); scroller.scrollTop = top; }
+  const scroller = old.parentElement, top = scroller.scrollTop, html = box.innerHTML;
+  if (html === listHtml) return;
+  listHtml = html;
+  for (const img of box.querySelectorAll('img')) img.onerror = () => { img.style.visibility = 'hidden'; }; // no broken picture when the icon server is down
+  old.replaceWith(box);
+  scroller.scrollTop = top;
 }
 
 // What a quest asks for: items first, then its keys on a line of their own.
@@ -243,10 +311,10 @@ function renderTotals() {
   const goods = (k) => k !== 'key' && k !== 'gear', key = (k) => k === 'key', done = doneSet(), miss = data.wiki?.notInMode?.[state.mode] || [];
   $('totals').textContent = `Watching ${quests.length} quests in this mode, ${quests.filter((q) => done.has(q.id)).length} of them ticked. ${kinds(goods).length} ask for items (${ids(goods)} different ones) and ${kinds(key).length} need keys (${ids(key)} different ones). The scanner knows ${items.length} items by sight.`;
   const blind = data.noPicture?.[state.mode] || [], np = $('nopicture');
-  np.firstElementChild.textContent = blind.length ? `${blind.length} items that quests or the hideout ask for have no usable picture yet, so the scanner cannot spot them` : 'Every item that quests and the hideout ask for has a picture';
+  np.firstElementChild.textContent = blind.length ? `${count(blind.length, 'item')} that quests or the hideout ask for ${blind.length === 1 ? 'has' : 'have'} no usable picture yet, so the scanner cannot spot ${blind.length === 1 ? 'it' : 'them'}` : 'Every item that quests and the hideout ask for has a picture';
   np.lastElementChild.textContent = blind.length ? blind.map((b) => `${b.name} (${b.quests.slice(0, 3).join(', ')})`).join('; ') : 'Checked at the last update.';
   $('missing').hidden = !miss.length;
-  $('missing').firstElementChild.textContent = `${miss.length} quests on the wiki are not in this game mode, according to tarkov.dev`;
+  $('missing').firstElementChild.textContent = `${count(miss.length, 'quest')} on the wiki ${miss.length === 1 ? 'is' : 'are'} not in this game mode, according to tarkov.dev`;
   $('missing').lastElementChild.textContent = miss.join(', ');
 }
 
@@ -273,13 +341,16 @@ function renderQuests() {
 }
 
 /* ---------- reading finished quests off the trader screens ---------- */
-let qscan = null, ocrReady = null;
+let qscan = null, ocrReady = null, ocrError = null;
+const OCR_FAILED = `The text recognition could not be loaded. ${LOCAL ? 'Delete the folder public/ocr, run "npm run update-data", then reload the page.' : 'Reload the page and try again.'}`;
 
 function getOcr() {
+  if (ocrError) return Promise.reject(ocrError); // do not ask for the files again with every picture
   return (ocrReady ??= (async () => {
     const { createWorker } = (await import('./ocr/tesseract.esm.min.js')).default;
     const base = new URL('ocr/', location.href).href.replace(/\/$/, '');
-    const w = await createWorker('eng', 1, { workerPath: `${base}/worker.min.js`, corePath: base, langPath: base, workerBlobURL: false });
+    // a missing or damaged language file is only reported to errorHandler; without it this would wait forever
+    const w = await new Promise((ok, no) => { createWorker('eng', 1, { workerPath: `${base}/worker.min.js`, corePath: base, langPath: base, workerBlobURL: false, errorHandler: no }).then(ok, no); });
     return async (img, sparse) => {
       await w.setParameters({ tessedit_pageseg_mode: sparse ? '11' : '6', user_defined_dpi: '150' });
       const c = new OffscreenCanvas(img.w, img.h);
@@ -287,7 +358,7 @@ function getOcr() {
       const { data: d } = await w.recognize(await c.convertToBlob(), {}, { blocks: true });
       return (d.blocks || []).flatMap((b) => b.paragraphs).flatMap((q) => q.lines).flatMap((l) => l.words).map((x) => ({ text: x.text, ...x.bbox }));
     };
-  })().catch((e) => { ocrReady = null; throw e; }));
+  })().catch((e) => { ocrReady = null; ocrError = e instanceof Error ? e : new Error(String(e)); throw ocrError; }));
 }
 
 async function readFrame(bitmap) {
@@ -310,15 +381,16 @@ async function readFrame(bitmap) {
     }
     if (!r) { session.status = 'Waiting for the task list of a trader.'; return false; }
     session.status = session.scan.add(r) === 'locked' ? 'Untick "Show locked" in the game, so that locked quests are not mistaken for finished ones.'
-      : `Reading ${r.selected || 'the list'}: ${r.quests.length} quests in view, ${r.show ? 'with' : 'without'} completed ones.`;
+      : `Reading ${r.selected || 'the list'}: ${count(r.quests.length, 'quest')} in view, ${r.show ? 'with' : 'without'} completed ones.`;
     return true;
   } catch (e) {
-    if (session) session.status = `Reading failed: ${e.message}. Run the data update, then reload the page.`;
+    if (session) session.status = ocrError ? OCR_FAILED : `Reading failed: ${e?.message ?? e}`;
     return false;
-  } finally { bitmap.close(); busy = false; renderScan(); }
+  } finally { bitmap.close(); idle(); renderScan(); }
 }
 
 function startScan(status) {
+  ocrError = null;
   qscan = { scan: new QuestScan(quests), off: new Set(), on: new Set(), status, note: '' };
   $('qpanel').hidden = false;
   renderScan();
@@ -332,7 +404,7 @@ function renderScan() {
   $('qtraders').replaceChildren(...[...scan.passes].map(([t, p]) => el('li', {}, `${t}: ${p.show && p.open ? `both looks done, ${scan.running.get(t)?.size || 0} running quests seen. If you have more, scroll through once more without completed ones` : p.show ? 'now untick "Show completed"' : 'now tick "Show completed"'}`)));
   const found = scan.finished().map((id) => byId.get(id)).filter(Boolean).sort((a, b) => a.trader.localeCompare(b.trader) || a.name.localeCompare(b.name));
   const chosen = found.filter(ticked);
-  $('qhead').textContent = found.length ? `${found.length} finished quests found` : 'No finished quests found yet';
+  $('qhead').textContent = found.length ? `${count(found.length, 'finished quest')} found` : 'No finished quests found yet';
   $('qfound').replaceChildren(...found.map((q) => {
     const box = el('input', { type: 'checkbox', checked: ticked(q) });
     box.onchange = () => { off[box.checked ? 'delete' : 'add'](q.id); on[box.checked ? 'add' : 'delete'](q.id); renderScan(); };
@@ -340,7 +412,7 @@ function renderScan() {
   }));
   const open = scan.unchecked(), unsure = found.filter((q) => doubt.has(q.id)).length;
   $('qwarn').textContent = [unsure ? `${unsure} of them may still be running and are not ticked. Tick the ones you have finished.` : '', open.length && found.length ? `Not compared with running quests yet: ${open.join(', ')}.` : ''].filter(Boolean).join(' ');
-  $('qapply').textContent = `Tick ${chosen.length} quests`;
+  $('qapply').textContent = `Tick ${count(chosen.length, 'quest')}`;
   $('qapply').disabled = !chosen.length && !scan.open.size;
 }
 
@@ -358,14 +430,16 @@ function applyScan() {
   p.ll = { ...p.ll, ...Object.fromEntries(Object.entries(seen.traders).filter(([, t]) => t.level).map(([k, t]) => [k, t.level])) };
   endScan();
   refresh();
-  say(`${s.size - before} more quests ticked.`);
+  say(`${count(s.size - before, 'more quest', 'more quests')} ticked.`);
 }
 
+// goes on with what was already found, for example in screenshots
+const begin = (status) => { if (!qscan) return startScan(status); ocrError = null; qscan.status = status; renderScan(); };
 $('qscan').onclick = async () => {
-  if (qscan) return;
-  if (!stream) { await share(); if (!stream) { startScan('No window is shared. Press Cancel and try again, or open task screenshots.'); return; } }
-  startScan('Loading text recognition...');
-  getOcr().then(() => { if (qscan) { qscan.status = 'Waiting for the task list of a trader.'; renderScan(); } }, () => { if (qscan) { qscan.status = 'Text recognition is missing. Run the data update, then reload the page.'; renderScan(); } });
+  if (picking || (qscan && stream)) return;
+  if (!stream) { await share(); if (!stream) { begin(canShare ? 'No window is shared. Press Scan finished quests to try again, or open task screenshots.' : 'This browser cannot share a window. Use Chrome, Edge or Firefox on a PC, or open task screenshots.'); return; } }
+  begin('Loading text recognition...');
+  getOcr().then(() => { if (qscan) { qscan.status = 'Waiting for the task list of a trader.'; renderScan(); } }, () => { if (qscan) { qscan.status = OCR_FAILED; renderScan(); } });
 };
 $('qfiles').onchange = async (e) => {
   const files = [...e.target.files];
@@ -373,13 +447,15 @@ $('qfiles').onchange = async (e) => {
   if (!files.length) return;
   if (stream) stop();
   if (!qscan) startScan('');
+  const session = qscan; // Cancel and a new scan must not get the pictures of the old one
   let ok = 0;
   for (const [i, f] of files.entries()) {
     qscan.status = `Reading screenshot ${i + 1} of ${files.length}...`; renderScan();
     try { if (await readFrame(await createImageBitmap(f))) ok++; } catch { /* not a picture */ }
-    if (!qscan) return;
+    if (qscan !== session) return;
+    if (ocrError) return;
   }
-  if (ok < files.length) qscan.status = `${files.length - ok} of ${files.length} screenshots show no readable task list. Use uncropped, full-screen pictures.`;
+  if (ok < files.length) qscan.status = `${files.length - ok} of ${count(files.length, 'screenshot')} ${files.length - ok === 1 ? 'shows' : 'show'} no readable task list. Use uncropped, full-screen pictures.`;
   renderScan();
 };
 $('qapply').onclick = applyScan;
@@ -393,28 +469,32 @@ function renderKappa() {
   if (!plan) return box.replaceChildren(el('p', {}, 'The Collector quest is not in the data for this mode.'));
   const p = (state.profile[state.mode] ??= {}), handed = new Set(state.handed[state.mode] || []), byId = new Map(items.map((i) => [i.id, i]));
   const { collector } = plan, reqs = [];
+  const reqHead = el('h2'), reqTitle = () => { reqHead.textContent = `Level and traders: ${reqs.filter((r) => r.ok).length} of ${reqs.length}`; };
   const input = (label, value, goal, set, step = 1) => {
-    const n = el('input', { type: 'number', step, value: value ?? '' });
-    n.onchange = () => { set(n.value === '' ? undefined : Number(n.value)); refresh(); };
-    const ok = value != null && value >= goal;
-    reqs.push({ ok, node: el('label', {}, n, el('span', { className: ok ? 'ok' : '' }, `${label} ${goal}${ok ? ' (done)' : ''}`)) });
+    const n = el('input', { type: 'number', step, value: value ?? '' }), text = el('span'), r = { node: el('label', {}, n, text) };
+    const mark = (v) => { r.ok = v != null && v >= goal; text.className = r.ok ? 'ok' : ''; text.textContent = `${label} ${goal}${r.ok ? ' (done)' : ''}`; };
+    // changed in place: building the page anew here would swallow the click that left this box
+    n.onchange = () => { const v = n.value === '' ? undefined : Number(n.value); set(v); save(); mark(v); reqTitle(); };
+    mark(value);
+    reqs.push(r);
   };
   if (collector.level) input('PMC level', p.level, collector.level, (v) => { p.level = v; });
   for (const r of collector.traders || []) {
     if (r.type === 'reputation' && r.name === 'Fence') input('Fence reputation', p.fence, r.value, (v) => { p.fence = v; }, 0.01);
     else if (r.type === 'level') input(`${r.name} loyalty`, p.ll?.[r.name], r.value, (v) => { p.ll = { ...p.ll, [r.name]: v }; });
   }
+  reqTitle();
   const setDone = (id, on) => { const s = doneSet(); if (on) for (const k of withPrerequisites(id, quests)) s.add(k); else s.delete(id); state.done[state.mode] = [...s]; refresh(); };
   const wanted = collector.needs.filter((n) => n.kind !== 'key');
   box.replaceChildren(
     el('h2', {}, plan.finished ? 'Collector is finished' : plan.left ? `${plan.left} quests left before you can start Collector` : 'All quests for Collector are done'),
     el('progress', { max: plan.total || 1, value: plan.total - plan.left, ariaLabel: 'Quests done' }),
     el('p', { className: 'state' }, `${plan.total - plan.left} of ${plan.total} required quests done. `, link('Collector', collector.wiki), ' from Fence rewards the Kappa container. This list follows the current game data and changes with it.'),
-    el('section', {}, el('h2', {}, `Level and traders: ${reqs.filter((r) => r.ok).length} of ${reqs.length}`), el('p', { className: 'state' }, 'Filled in when you scan your quests. Correct anything that was read wrongly.'), el('div', { className: 'reqs' }, ...reqs.map((r) => r.node))),
+    el('section', {}, reqHead, el('p', { className: 'state' }, 'Filled in when you scan your quests. Correct anything that was read wrongly.'), el('div', { className: 'reqs' }, ...reqs.map((r) => r.node))),
     ...plan.chains.map((c) => {
       const left = c.list.filter((e) => e.state !== 'done').length;
       return el('section', {}, el('h2', {}, `${c.goal.name}: ${left ? `${left} left` : 'done'}`), ...c.list.map(({ q, state: st }) => {
-        const tick = el('input', { type: 'checkbox', checked: st === 'done', ariaLabel: `${q.name} completed` });
+        const tick = el('input', { type: 'checkbox', id: `k-${q.id}`, checked: st === 'done', ariaLabel: `${q.name} completed` });
         tick.onchange = () => setDone(q.id, tick.checked);
         return el('div', { className: `quest${st === 'done' ? ' done' : ''}` }, tick, el('div', {}, link(q.name, q.wiki), el('small', {}, `${q.trader}${q.level ? `, level ${q.level}` : ''}`)),
           needCell(q, byId, true, st === 'next' ? el('span', { className: 'state next' }, 'Next in this chain. ') : null));
@@ -423,9 +503,8 @@ function renderKappa() {
     el('section', {}, el('h2', {}, `Items for Collector: ${wanted.filter((n) => handed.has(n.id)).length} of ${wanted.length} handed over`),
       el('p', { className: 'state' }, 'All of them must be found in raid. Items seen in your last stash scan are marked.'),
       el('div', { className: 'items' }, ...wanted.map((n) => {
-        const tick = el('input', { type: 'checkbox', checked: handed.has(n.id) });
+        const it = byId.get(n.items[0]), tick = el('input', { type: 'checkbox', id: `h-${n.id}`, checked: handed.has(n.id), ariaLabel: `${it.name} handed over` });
         tick.onchange = () => { tick.checked ? handed.add(n.id) : handed.delete(n.id); state.handed[state.mode] = [...handed]; refresh(); };
-        const it = byId.get(n.items[0]);
         return el('div', {}, el('label', {}, tick, ' '), link(it.name, it.wiki), n.items.some((i) => stashFir.has(i)) ? el('small', {}, ' in your stash') : null);
       }))));
 }
@@ -434,12 +513,12 @@ function renderKappa() {
 function renderHideout() {
   const built = (state.built[state.mode] ??= {}), byId = new Map(items.map((i) => [i.id, i]));
   $('stations').replaceChildren(...(stations.length ? stations.map((s) => {
-    const pick = el('select', { ariaLabel: `${s.name} level built` }), now = built[s.id] || 0, next = s.levels.find((l) => l.level > now);
+    const pick = el('select', { id: `s-${s.id}`, ariaLabel: `${s.name} level built` }), now = built[s.id] || 0, next = s.levels.find((l) => l.level > now);
     pick.append(...[0, ...s.levels.map((l) => l.level)].map((l) => el('option', { value: l, selected: l === now }, l ? `Level ${l}` : 'Not built')));
     pick.onchange = () => { built[s.id] = Number(pick.value); refresh(); };
     const text = next?.needs.map((r) => `${r.n.toLocaleString()} x ${byId.get(r.item).name}${r.fir ? ' (found in raid)' : ''}`).join('; ');
     return el('div', { className: 'station' }, el('b', {}, s.name), pick, el('div', { className: 'state' }, next ? `Level ${next.level}: ${text || 'no items'}` : 'Fully built'));
-  }) : [el('p', { className: 'empty' }, 'No hideout data yet. Restart the program to download it.')]));
+  }) : [el('p', { className: 'empty' }, LOCAL ? 'No hideout data yet. Restart the program to download it.' : 'There is no hideout data for this mode at the moment.')]));
 }
 
 /* ---------- why is this item framed, or not? ---------- */
@@ -496,10 +575,17 @@ $('file').onchange = async (e) => {
   const f = e.target.files[0];
   e.target.value = '';
   if (!f) return;
+  if (picking) return say('Close the window picker first.', true);
   if (stream) stop();
   counter = null; boxes = [];
   $('count').textContent = 'Count whole stash';
-  try { send(await createImageBitmap(f), true); } catch { say('That file could not be opened as a picture.', true); }
+  say('Reading the screenshot...');
+  const mine = ++opened; // of two files opened quickly the last one counts, whichever is decoded first
+  let b;
+  try { b = await createImageBitmap(f); } catch { return say('That file could not be opened as a picture.', true); }
+  if (mine !== opened) return b.close();
+  if (b.width * b.height > 40e6) { b.close(); return say('That picture is too large. Use a normal screenshot, up to 8K.', true); }
+  send(b, true);
 };
 $('count').onclick = () => {
   if (counter && !counter.finished) { counter.finished = true; $('count').textContent = 'Clear count'; }
@@ -520,7 +606,7 @@ if ('documentPictureInPicture' in window) {
   $('pop').hidden = false;
   $('pop').onclick = async () => {
     if (pip) return pip.close();
-    pip = await documentPictureInPicture.requestWindow({ width: 360, height: 520 });
+    try { pip = await documentPictureInPicture.requestWindow({ width: 360, height: 520 }); } catch { return; } // pressed twice, or not allowed
     pip.document.head.append(el('link', { rel: 'stylesheet', href: new URL('style.css', location.href).href }));
     pip.document.title = 'Quest items';
     pip.document.body.className = 'pip';
@@ -540,9 +626,24 @@ for (const [id, type] of [['mode', 'value'], ['faction', 'value'], ['fps', 'valu
   });
 }
 $('search').oninput = () => items && renderQuests();
-const tab = (name) => { if (name === 'kappa' && data) renderKappa(); for (const t of ['scan', 'quests', 'kappa', 'hideout']) { $(`tab-${t}`).setAttribute('aria-selected', t === name); $(`view-${t}`).hidden = t !== name; } };
+const tab = (name) => { if (name === 'kappa' && data) renderKappa(); for (const t of ['scan', 'quests', 'kappa', 'hideout']) { $(`tab-${t}`).setAttribute('aria-selected', t === name); $(`tab-${t}`).tabIndex = t === name ? 0 : -1; $(`view-${t}`).hidden = t !== name; } };
 $('tab-scan').onclick = () => tab('scan');
 $('tab-quests').onclick = () => tab('quests');
 $('tab-kappa').onclick = () => tab('kappa');
 $('tab-hideout').onclick = () => tab('hideout');
+document.querySelector('[role=tablist]').onkeydown = (e) => {
+  const l = [...e.currentTarget.children], i = l.indexOf(document.activeElement), to = { ArrowRight: (i + 1) % l.length, ArrowLeft: (i + l.length - 1) % l.length, Home: 0, End: l.length - 1 }[e.key];
+  if (i < 0 || to === undefined) return;
+  e.preventDefault();
+  l[to].focus();
+  l[to].click();
+};
+tab('scan');
+// Ticks made in another tab of this page: take them over, otherwise the next save here would undo them.
+window.addEventListener('storage', (e) => {
+  if (e.key !== KEY || !e.newValue) return;
+  const other = readSaved();
+  for (const [k, good] of Object.entries(PROGRESS)) state[k] = perMode(other[k], good);
+  refresh(false);
+});
 load();
