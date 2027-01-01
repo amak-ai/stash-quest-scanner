@@ -48,3 +48,11 @@ test('the build survives a wiki outage, heals damaged pictures and refuses namel
     await assert.rejects(build({ source, out, log: () => {} }), /no name/);
   } finally { await fs.rm(out, { recursive: true, force: true }); }
 });
+
+test('published files get a new address with every version', async () => {
+  const { stamp } = await import('../scripts/stamp.mjs'), fs = await import('node:fs');
+  for (const f of fs.readdirSync('public').filter((n) => /\.(js|html)$/.test(n))) {
+    const out = stamp(fs.readFileSync(`public/${f}`, 'utf8'), 'abc');
+    assert.equal(/(from|Worker\(|src=|href=)\s*['"](\.\/)?[\w-]+\.(js|css)['"]/.test(out), false, f);
+  }
+});
