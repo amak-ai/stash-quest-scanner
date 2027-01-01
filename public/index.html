@@ -9,7 +9,7 @@
 </head>
 <body>
 <header>
-  <h1>Stash Quest Scanner <small id="version">v8</small></h1>
+  <h1>Stash Quest Scanner <small class="beta">BETA</small> <small id="version">v8</small></h1>
   <nav role="tablist">
     <button role="tab" id="tab-scan" aria-controls="view-scan" aria-selected="true">Scan</button>
     <button role="tab" id="tab-quests" aria-controls="view-quests" aria-selected="false">My quests</button>
@@ -18,6 +18,11 @@
   </nav>
   <label>Mode <select id="mode"><option value="regular">PvP</option><option value="pve">PvE</option><option value="pvp-season">PvP season</option></select></label>
 </header>
+
+<aside id="beta" aria-label="Beta notice">
+  <p><b>This is a beta, still being built.</b> Some items may be missed or named wrongly, so check before you sell anything. Every report of a bug or an item that was not recognised makes it better.</p>
+  <div><button id="beta-report" class="primary">Report a problem</button><button id="beta-hide">Hide</button></div>
+</aside>
 
 <main id="view-scan" role="tabpanel" aria-labelledby="tab-scan">
   <section class="stage">

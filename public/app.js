@@ -506,6 +506,9 @@ $('view').onmousemove = (e) => {
 /* ---------- report a problem ---------- */
 const FEEDBACK = document.querySelector('meta[name="feedback"]')?.content;
 $('report-open').onclick = () => $('report').showModal();
+$('beta-report').onclick = $('report-open').onclick;
+$('beta').hidden = !!state.betaSeen;
+$('beta-hide').onclick = () => { state.betaSeen = true; $('beta').hidden = true; save(); };
 $('report-close').onclick = () => $('report').close();
 if (FEEDBACK) { $('report-link').href = FEEDBACK; $('report-link').hidden = false; }
 const download = (blob, name) => { const a = el('a', { href: URL.createObjectURL(blob), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); };
