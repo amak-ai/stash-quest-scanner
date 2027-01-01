@@ -1,5 +1,7 @@
 # Stash Quest Scanner
 
+**Use it here: https://amak-ai.github.io/stash-quest-scanner/** (Chrome or Edge on a PC). Found a problem? Press **Report a problem** on the page, then [open an issue](https://github.com/amak-ai/stash-quest-scanner/issues/new?template=problem.md) and drop both files in.
+
 Share your Escape from Tarkov window with this page and it frames the items your open quests need, with links to the wiki. The picture stays in your browser.
 
 ## Run it on Windows
@@ -34,6 +36,8 @@ Under **My quests**, press **Scan finished quests**, then open Traders > Tasks i
 - Purple: a key that a quest needs. It does not have to be handed over.
 - Pink: a hideout level you have not built yet needs it. Set your levels on the **Hideout** page.
 - Orange: it only counts if found in raid, and this one is not.
+- Gold: a key with good loot behind the door, such as the marked keys, or one that sells for a lot.
+- Dashed green: more than you need, can be sold.
 - Blue: check it yourself. Either several items look alike, or the checkmark is not readable, which happens on white items.
 
 Point at any item in the picture to see what it was read as, and why it is framed or not.
