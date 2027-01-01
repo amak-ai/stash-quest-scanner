@@ -6,6 +6,7 @@ const list = (v) => (Array.isArray(v) ? v : v && typeof v === 'object' ? Object.
 // tarkov.dev marks quests that exist in one mode only, e.g. "Easy Money - Part 1 [PVP ZONE]"
 export const plainName = (s) => s.replace(/\s*\[(PVP|PVE)[^\]]*\]\s*$/i, '').trim();
 
+const fromSlug = (s) => s?.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
 const idOf = (x) => x?.id ?? x;
 
 export function objectiveItems(obj) {
@@ -25,7 +26,7 @@ export function buildHideout(data, tr, known) {
   })).filter((s) => s.levels.some((l) => l.needs.length)).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export const SCHEMA = 8; // raise when the shape of quests.json changes
+export const SCHEMA = 9; // raise when the shape of quests.json changes
 
 // Items a quest or hideout level asks for that the scanner has no picture of, so nothing goes missing unnoticed.
 export function withoutPicture(data, hideout, tr, known) {
@@ -36,6 +37,7 @@ export function withoutPicture(data, hideout, tr, known) {
     const who = plainName(tr[t.name] ?? t.name ?? '');
     for (const o of list(t.objectives)) for (const i of objectiveItems(o)) miss(idOf(i), who);
     for (const k of list(t.neededKeys)) for (const i of list(k.keys)) miss(idOf(i), who);
+    for (const o of list(t.objectives)) for (const k of list(o.requiredKeys)) for (const i of Array.isArray(k) ? k : [k]) miss(idOf(i), who);
   }
   for (const s of list(hideout)) for (const l of list(s.levels)) for (const r of list(l.itemRequirements)) miss(idOf(r.item), 'Hideout');
   return [...out].map(([id, who]) => ({ id, quests: [...who] }));
@@ -69,16 +71,21 @@ export function buildQuests(data, tr, traders, known, keyIds = new Set()) {
         if (list(o.usingWeapon).length) n('weapon', list(o.usingWeapon), 'gear', 'Weapon to use');
         list(o.usingWeaponMods).forEach((g, i) => n(`mod${i}`, list(g), 'gear', 'Attachment to use'));
         list(o.wearing).forEach((g, i) => n(`wear${i}`, list(g), 'gear', 'To wear'));
-      }
+      } else if (o.type === 'useItem') n('use', list(o.useAny), 'gear', t(o.description) || 'Item to use');
     }
-    for (const [i, k] of list(task.neededKeys).entries()) {
-      const items = list(k.keys).filter((x) => known.has(x));
-      if (items.length && !needs.some((q) => q.kind === 'key' && q.items.includes(items[0]))) needs.push({ id: `${task.id}-key${i}`, kind: 'key', n: 1, fir: false, opt: false, items, text: 'Key used in this quest' });
+    // newer records name the keys at the step, as a list of alternatives; the list per map is being phased out
+    const keyLists = [...list(task.neededKeys).map((k) => list(k.keys)), ...objs.flatMap((o) => list(o.requiredKeys).map((k) => (Array.isArray(k) ? k : [k])))];
+    for (const [i, k] of keyLists.entries()) {
+      const items = [...new Set(k.map(idOf))].filter((x) => known.has(x) && !needs.some((q) => q.kind === 'key' && q.items.includes(x)));
+      if (items.length) needs.push({ id: `${task.id}-key${i}`, kind: 'key', n: 1, fir: false, opt: false, items, text: 'Key used in this quest' });
     }
+    const before = (f) => list(task.taskRequirements).filter((r) => f(list(r.status))).map((r) => idOf(r.task)).filter(Boolean);
     out.push({
-      id: task.id, name: plainName(t(task.name)), trader: story || traders[task.trader] || '', level: task.minPlayerLevel || 0,
+      id: task.id, name: plainName(tr[task.name] ?? fromSlug(task.normalizedName) ?? task.name ?? ''), trader: story || traders[task.trader] || '', level: task.minPlayerLevel || 0,
       kappa: !!task.kappaRequired, faction: task.factionName || 'Any', wiki: task.wikiLink || '',
-      req: list(task.taskRequirements).filter((r) => list(r.status).includes('complete')).map((r) => r.task).filter(Boolean), needs,
+      req: before((s) => s.includes('complete') && !s.includes('active')), needs,
+      // it is enough to have started these, so finishing this quest does not prove that they are finished
+      ...(before((s) => s.includes('active')).length ? { after: before((s) => s.includes('active')) } : {}),
       ...(list(task.traderRequirements).length ? { traders: list(task.traderRequirements).map((r) => ({ name: traders[r.trader ?? r.trader_id] || r.name || '', type: r.requirementType, value: r.value ?? r.level })) } : {}),
     });
   };

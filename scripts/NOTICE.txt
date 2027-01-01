@@ -1,0 +1,13 @@
+Third-party parts served with this site
+
+Tesseract.js 7 (tesseract.esm.min.js, worker.min.js)
+  https://github.com/naptha/tesseract.js, Apache License 2.0, see LICENSE.md
+Tesseract.js-core 7 (tesseract-core-*.wasm.js), a build of Tesseract OCR and Leptonica
+  https://github.com/naptha/tesseract.js-core, Apache License 2.0, see LICENSE.md
+  Leptonica: http://www.leptonica.org, BSD 2-Clause License
+English recognition data (eng.traineddata.gz)
+  https://github.com/tesseract-ocr/tessdata_best, Apache License 2.0, packaged by https://github.com/naptha/tessdata
+Item data and icons
+  https://tarkov.dev. Game content and pictures belong to Battlestate Games.
+Quest data added from the Escape from Tarkov Wiki
+  https://escapefromtarkov.fandom.com, CC BY-NC-SA. The parts of data/quests.json marked "wiki" are under the same licence.

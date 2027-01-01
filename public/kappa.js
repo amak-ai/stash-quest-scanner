@@ -10,7 +10,7 @@ export function kappaPlan(quests, done) {
       const q = byId.get(k);
       if (!q || placed.has(k)) return;
       placed.add(k);
-      q.req.forEach(visit);
+      [...q.req, ...(q.after || [])].forEach(visit);
       list.push({ q, state: done.has(k) ? 'done' : q.req.every((r) => done.has(r) || !byId.has(r)) ? 'next' : 'later' });
     };
     visit(id);

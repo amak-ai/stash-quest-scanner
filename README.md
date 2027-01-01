@@ -10,11 +10,17 @@ Share your Escape from Tarkov window with this page and it frames the items your
 
 On other systems: `npm install`, `npm run update-data`, `npm start`, then open http://localhost:5173.
 
-After a game update, run `npm run update-data` again.
+After a game update, run `npm run update-data` again. Icons are checked for changes every one to two weeks; delete the `.cache` folder to fetch all of them now.
 
 ## Put it online
 
-Push the folder to a GitHub repository with a `main` branch and choose **Settings > Pages > Source: GitHub Actions**. `.github/workflows/deploy.yml` publishes the site and refreshes the quest data daily.
+1. Run `npm run update-data` once on your own computer. This also writes `scripts/wiki-snapshot.json`, a copy of the wiki's quest list. Commit that file: the wiki may refuse GitHub's servers, and the site then uses the copy.
+2. Create a GitHub repository. On a free plan it has to be public. Choose **Settings > Pages > Source: GitHub Actions** before the first push, otherwise the first run fails and has to be started again.
+3. Push the folder with git or GitHub Desktop to the `main` branch. Uploading in the browser skips `.gitignore` and may leave out the `.github` folder.
+
+`.github/workflows/deploy.yml` then publishes the site and refreshes the quest data daily. If an update fails, the site stays as it was and GitHub sends you an email. Runs are listed in the **Actions** tab.
+
+GitHub switches the daily update off after 60 days without activity in the repository. Press **Actions > Deploy > Enable workflow** to turn it on again. Updating the wiki copy every month or two avoids this.
 
 ## Scan finished quests
 
@@ -46,4 +52,4 @@ Point at any item in the picture to see what it was read as, and why it is frame
 
 `scripts/build-data.mjs` turns the tarkov.dev icons into small fingerprints, because browsers may show those icons but not read their pixels. `public/core.js` finds the cells by their border lines, `public/library.js` compares each one with the fingerprints, `public/counter.js` lines up frames while you scroll, and `public/needs.js` decides what your quests want. `public/quest-reader.js` reads the task screen with Tesseract.js, which is served by the site itself. `scripts/wiki.mjs` compares the quests with the wiki and adds what is missing.
 
-Unofficial fan tool, not affiliated with Battlestate Games. Data and icons: tarkov.dev. Second quest source: Escape from Tarkov Wiki (CC BY-NC-SA).
+Unofficial fan tool, not affiliated with Battlestate Games. Data and icons: tarkov.dev. Second quest source: Escape from Tarkov Wiki (CC BY-NC-SA, so the data taken from it may not be used commercially). Licences of the parts the site serves: `scripts/NOTICE.txt`.
