@@ -1,5 +1,5 @@
 // Item fingerprints and matching.
-import { S, SLOT, CAP_W, CAP_H, artMask, normalise, normCaption, referenceCaption, dot, rotateArt, sampleArt, sampleCaption, tickScore, lineMask, estimatePitch, findCells } from './core.js';
+import { S, SLOT, CAP_W, CAP_H, artMask, normalise, normCaption, referenceCaption, dot, rotateArt, sampleArt, sampleCaption, tickScore, lineMask, softMask, estimatePitch, findCells } from './core.js';
 
 export const printSize = (w, h) => w * h * S * S * 3 + CAP_W * CAP_H;
 
@@ -83,7 +83,8 @@ export class Library {
       top.sort((a, b) => b.score - a.score);
     }
     // near-identical art (keys, ammo, cases): the caption decides
-    let near = top.filter((t) => t.score > top[0].score - 0.05);
+    // a practically perfect picture is not overruled by the name of one that fits clearly less
+    const near = top.filter((t) => t.score > top[0].score - (top[0].score > 0.975 ? 0.025 : 0.05));
     const caps = [];
     const fine = near.length > 1 ? 0.25 : 0.5; // one digit can be all that differs
     for (let dy = -1; dy <= 1; dy += fine) for (let dx = -1; dx <= 1; dx += fine) caps.push(normCaption(sampleCaption(rgba, W, H, x + w * pitch, y, s, dx, dy)));
@@ -95,7 +96,7 @@ export class Library {
     }
     near.sort((a, b) => b.total - a.total);
     const a = near[0];
-    if (a.score < 0.955 && !(a.score > 0.8 && a.cap > 0.4)) return false;
+    if (a.score < 0.955 && (a.score < 0.8 || a.cap < 0.4 || a.score + a.cap < 1.35)) return false;
     const tick = tickScore(rgba, W, H, x + w * pitch, y + h * pitch, s);
     return {
       i: a.e.i, score: a.score, cap: a.cap,
@@ -119,37 +120,101 @@ function cornerBright(rgba, W, H, xRight, yBottom, s) {
   return t > n * 0.04;
 }
 
+const ENOUGH = 6; // cells that make a result trustworthy
+
 export class Scanner {
-  constructor(lib) { this.lib = lib; this.pitch = 0; this.cache = new Map(); }
+  constructor(lib) { this.lib = lib; this.pitch = 0; this.soft = 0; this.cache = new Map(); this.idle = 0; }
 
   scan(rgba, W, H) {
-    const t0 = performance.now();
-    const mask = lineMask(rgba, W, H);
-    // the size used last, then what the game uses at this resolution, then measure it
-    let pitch = 0, cells = [];
-    const tries = [this.pitch, (SLOT * H) / 1080, (SLOT * W) / 1920, () => estimatePitch(mask, W, H)];
-    for (let i = 0; i < tries.length; i++) {
-      if (cells.length >= 6 && (i === 1 || i === 3)) break; // previous size still fits, or a standard one does
-      const p = typeof tries[i] === 'function' ? tries[i]() : tries[i];
-      if (p < 30 || p > 260 || tries.slice(0, i).some((q) => Math.abs(q - p) < 0.1)) continue;
-      const found = findCells(rgba, W, H, p, mask);
-      if (found.length > cells.length) { cells = found; pitch = p; }
+    const t0 = performance.now(), hard = lineMask(rgba, W, H);
+    let r = null;
+    if (this.pitch) {
+      r = this.read(rgba, W, H, findCells(rgba, W, H, this.pitch, this.mask(hard, rgba, W, H)), this.pitch);
+      // few or mostly unreadable cells: maybe the size or the picture has changed, so have another look,
+      // but not every time, because there may simply be just a few items
+      if (r.cells.length < ENOUGH || !readable(r)) r.poor = !r.named || ++this.idle % 6 === 1;
+      else this.idle = 0;
     }
-    if (!cells.length) return { pitch: 0, cells, ms: performance.now() - t0 };
-    if (Math.abs(pitch - this.pitch) > 0.3) this.cache.clear();
-    this.pitch = pitch;
-    const next = new Map();
+    if (!r || r.poor) r = this.calibrate(rgba, W, H, hard, r);
+    if (!r.cells.length) return { pitch: 0, cells: [], ms: performance.now() - t0 };
+    this.cache = r.cache;
+    return { pitch: r.pitch, cells: r.cells, ms: performance.now() - t0 };
+  }
+
+  // 0 = lines of the usual brightness, 1 = faint ones as well, 2 = only by being brighter than their surroundings
+  mask(hard, rgba, W, H) {
+    if (!this.soft) return hard;
+    const m = softMask(rgba, W, H);
+    if (this.soft === 1) for (let i = 0; i < m.length; i++) m[i] |= hard[i];
+    return m;
+  }
+
+  // Find the slot size: what the game uses at this resolution, or else measured from the lines. Normal
+  // lines are looked for first. If that leaves items out, fainter ones are tried too; while no inventory
+  // is open that is done only now and then, to keep the load low.
+  calibrate(rgba, W, H, hard, old) {
+    const usual = [(SLOT * H) / 1080, (SLOT * W) / 1920], ok = (p) => p >= 30 && p <= 260;
+    let best = old || { cells: [], named: 0, cache: new Map(), pitch: 0 }, soft = old ? this.soft : 0;
+    const attempt = (mask, isSoft, measured = estimatePitch(mask, W, H)) => {
+      const tries = [];
+      // the exact size if the measured one agrees with it, otherwise the measured one first
+      const near = usual.find((p) => Math.abs(p - measured) < 0.2);
+      for (const p of near ? [near] : [measured, ...usual]) if (ok(p) && !tries.some((q) => Math.abs(q - p) < 0.1)) tries.push(p);
+      for (let p of tries) {
+        let cells = findCells(rgba, W, H, p, mask);
+        if (p === measured && p !== near) {
+          const fine = refinePitch(cells, p);
+          if (Math.abs(fine - p) > 0.03) cells = findCells(rgba, W, H, p = fine, mask);
+        }
+        if (isSoft === 1 && cells.length <= best.cells.length + 2) continue;
+        const r = this.read(rgba, W, H, cells, p);
+        if (r.named > best.named || (r.named === best.named && !best.cells.length)) { best = r; soft = isSoft; }
+        if (best.named >= ENOUGH && p === measured) break;
+      }
+    };
+    attempt(hard, 0);
+    if (old || this.idle++ % 6 === 0) {
+      const faint = softMask(rgba, W, H), both = faint.map((v, i) => v | hard[i]);
+      attempt(both, 1);
+      // washed out pictures: nearly everything has the brightness of lines, so only the thin ones count
+      if (best.cells.filter((c) => c.m === false).length > best.cells.length * 0.4) attempt(faint, 2);
+      // a small piece of a screenshot: too few lines to measure, so try the sizes people have
+      if (best.named < ENOUGH) for (const p of [63, 84, 126]) if (best.pitch !== p) attempt(hard, 0, p);
+    }
+    this.pitch = best.named && readable(best) ? best.pitch : 0;
+    this.soft = soft;
+    if (!this.pitch && old) this.idle = 1;
+    return best;
+  }
+
+  read(rgba, W, H, cells, pitch) {
+    const cache = new Map();
+    let named = 0;
     for (const c of cells) {
       const k = `${c.x},${c.y},${c.w},${c.h}`, sig = signature(rgba, W, H, c, pitch), old = this.cache.get(k);
-      const hit = old && old.sig.every((v, i) => Math.abs(v - sig[i]) < 5) ? old : { sig, m: this.lib.match(rgba, W, H, c, pitch) };
-      next.set(k, hit);
-      c.m = hit.m;
+      const hit = old && Math.abs(old.pitch - pitch) < 0.3 && old.sig.every((v, i) => Math.abs(v - sig[i]) < 5) ? old : { sig, pitch, m: this.lib.match(rgba, W, H, c, pitch) };
+      cache.set(k, hit);
+      this.cache.set(k, hit); // a second try in the same frame need not look at the same cell again
+      if ((c.m = hit.m)) named++;
     }
-    this.cache = next;
-    // mostly unreadable cells: probably the wrong size, so look again next time
-    if (cells.filter((c) => c.m).length < cells.length * 0.25) this.pitch = 0;
-    return { pitch, cells, ms: performance.now() - t0 };
+    return { cells, pitch, cache, named };
   }
+}
+
+// empty slots say nothing, but a quarter of the rest should have a name
+function readable(r) {
+  return r.named >= r.cells.filter((c) => c.m !== null).length * 0.25;
+}
+
+// Cells of one grid lie whole slots apart, so far apart ones give the slot size very exactly.
+function refinePitch(cells, pitch) {
+  let a = 0, b = 0;
+  for (const c of cells.slice(0, 150)) for (const k of cells.slice(0, 150)) for (const d of [c.x - k.x, c.y - k.y]) {
+    const n = Math.round(d / pitch);
+    if (n < 1 || n > 14 || Math.abs(d - n * pitch) > 1 + n * 0.13) continue;
+    a += n * d; b += n * n;
+  }
+  return b ? a / b : pitch;
 }
 
 // Cheap sparse sample to notice that a cell has not changed since the last frame.

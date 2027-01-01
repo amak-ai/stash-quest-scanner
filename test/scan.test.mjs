@@ -37,6 +37,31 @@ for (const k of [1, 2]) test(`reads a full stash at ${1080 * k}p`, () => {
   assert.deepEqual(r.cells.map((c) => c.m && items[c.m.i].id).filter(Boolean).sort(), placed.sort());
 });
 
+const names = (r) => r.cells.map((c) => c.m && items[c.m.i].id).filter(Boolean).sort();
+
+test('a darkened picture, a title bar and odd sizes do not matter', () => {
+  const { img, placed } = stash(1);
+  const dark = { ...img, d: img.d.map((v, i) => (i % 4 === 3 ? v : v * 0.7)) };
+  assert.deepEqual(names(new Scanner(lib).scan(dark.d, dark.W, dark.H)), [...placed].sort());
+  const W = img.W + 16, H = img.H + 39, win = new Uint8ClampedArray(W * H * 4).fill(243);
+  for (let y = 0; y < img.H; y++) win.set(img.d.subarray(y * img.W * 4, (y + 1) * img.W * 4), ((y + 31) * W + 8) * 4);
+  const r = new Scanner(lib).scan(win, W, H);
+  assert.ok(Math.abs(r.pitch - 63) < 0.1);
+  assert.deepEqual(names(r), [...placed].sort());
+});
+
+test('a few items stay found from frame to frame', () => {
+  const img = new Img(1920, 1080), s = new Scanner(lib);
+  for (let k = 0; k < 3; k++) drawItem(img, items[k * 2], 1264 + k * 126, 90, 1);
+  for (let k = 0; k < 9; k++) assert.equal(names(s.scan(img.d, 1920, 1080)).length, 3);
+});
+
+test('an area in the grey of the lines is no grid and does not stall the scan', () => {
+  const r = new Scanner(lib).scan(new Uint8ClampedArray(1920 * 1080 * 4).fill(82), 1920, 1080);
+  assert.equal(r.cells.length, 0);
+  assert.ok(r.ms < 3000);
+});
+
 function halveColour({ d, W, H }) {
   const lum = (p) => 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
   for (let y = 0; y < H; y += 2) for (let x = 0; x < W; x += 2) {

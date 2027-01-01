@@ -25,10 +25,12 @@ export function lineMask(rgba, W, H) {
     const u = rgba[p + 2] - y, v = rgba[p] - y;
     // wanted items have a bright cyan line right beside the grey one, and shared video smears
     // that colour over the grey line, so cyan-tinted lines count as well
-    const glow = u > -12 && u < 60 && v > -90 && v < 6;
+    const glow = u > -16 && u < 60 && v > -90 && v < 12;
     if (!glow && (y > 160 || u < -34 || u > 26 || v < -24 || v > 20)) continue;
-    if (y <= 94) { m[i] = 3; continue; }
-    if (i < dy + d || i + dy + d >= n) continue;
+    const inside = i >= dy + d && i + dy + d < n;
+    // evenly coloured areas (a hovered item, a grey window) are no lines, even in the right grey
+    if (y <= 94) { if (!inside || !solid(Y, i, W)) m[i] = 3; continue; }
+    if (!inside) continue;
     // darker on both sides, two to four pixels away: lettering of the next item can come that close
     // darker on both sides; lettering of the next item can come close on one of them
     const t = y - 14, near = (k, o) => Y[i + o * k] < t;
@@ -37,6 +39,29 @@ export function lineMask(rgba, W, H) {
     if (thin(W)) m[i] |= 2;
     // where lines cross, only the diagonal neighbours are darker
     if (!m[i] && Y[i - dy - d] < t && Y[i - dy + d] < t && Y[i + dy - d] < t && Y[i + dy + d] < t) m[i] = 3;
+  }
+  return m;
+}
+
+function solid(Y, i, W) {
+  const y = Y[i], a = 4 * W;
+  for (const o of [4, a, a + 4, a - 4]) if (Math.abs(Y[i + o] - y) > 3 || Math.abs(Y[i - o] - y) > 3) return false;
+  return true;
+}
+
+// The same for pictures in which the lines do not have their usual brightness: scaled captures, HDR,
+// image filters, strong compression. Any thin line that is a little brighter than both sides counts.
+export function softMask(rgba, W, H) {
+  const n = W * H, m = new Uint8Array(n), Y = new Uint8Array(n), a = 2 * W, b = 3 * W;
+  for (let i = 0, p = 0; i < n; i++, p += 4) Y[i] = (rgba[p] * 77 + rgba[p + 1] * 150 + rgba[p + 2] * 29) >> 8;
+  for (let y = 3; y < H - 3; y++) for (let x = 3, i = y * W + 3; x < W - 3; x++, i++) {
+    const t = Y[i] - 6;
+    if (t < 10) continue;
+    const u = rgba[i * 4 + 2] - Y[i], v = rgba[i * 4] - Y[i];
+    if (u < -20 || u > 70 || v < -95 || v > 16) continue;
+    if ((Y[i - 2] < t || Y[i - 3] < t) && (Y[i + 2] < t || Y[i + 3] < t)) m[i] = 1;
+    if ((Y[i - a] < t || Y[i - b] < t) && (Y[i + a] < t || Y[i + b] < t)) m[i] |= 2;
+    if (!m[i] && Y[i - b - 3] < t && Y[i - b + 3] < t && Y[i + b - 3] < t && Y[i + b + 3] < t) m[i] = 3;
   }
   return m;
 }
@@ -158,7 +183,56 @@ export function findCells(rgba, W, H, pitch, mask = lineMask(rgba, W, H)) {
     });
     if (!hit) kept.push(c);
   }
-  return kept;
+  return addNeighbours(kept, W, H, pitch, mask);
+}
+
+// Items whose border is partly hidden by their own artwork: the cells already found give away where the
+// border has to be, so there a broken line is proof enough.
+function addNeighbours(cells, W, H, pitch, mask, tol = 0.62) {
+  const memo = new Map();
+  // share of a one-slot piece of border that is there
+  const edge = (x, y, bit) => {
+    x = Math.round(x); y = Math.round(y);
+    const k = (y * W + x) * 2 + (bit - 1);
+    if (memo.has(k)) return memo.get(k);
+    const L = Math.round(pitch), side = bit === 1 ? 1 : W, step = bit === 1 ? W : 1;
+    let n = 0;
+    if (x >= 1 && y >= 1 && (bit === 1 ? x + 1 < W && y + L <= H : y + 1 < H && x + L <= W)) {
+      for (let q = 0, i = y * W + x; q < L; q++, i += step) if ((mask[i] | mask[i - side] | mask[i + side]) & bit) n++;
+    }
+    memo.set(k, n / L);
+    return n / L;
+  };
+  const free = (x, y, w, h) => !cells.some((k) => Math.min(x + w * pitch, k.x + k.w * pitch) - Math.max(x, k.x) > pitch * 0.3 && Math.min(y + h * pitch, k.y + k.h * pitch) - Math.max(y, k.y) > pitch * 0.3);
+  const around = (X, Y) => {
+    for (let area = 1; area <= MAX_W * MAX_H; area++) for (let h = 1; h <= MAX_H; h++) {
+      const w = area / h;
+      if (area % h || w > MAX_W) continue;
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+        const x = X - i * pitch, y = Y - j * pitch;
+        let ok = true;
+        for (let k = 0; ok && k < h; k++) ok = edge(x, y + k * pitch, 1) >= tol && edge(x + w * pitch, y + k * pitch, 1) >= tol;
+        for (let k = 0; ok && k < w; k++) ok = edge(x + k * pitch, y, 2) >= tol && edge(x + k * pitch, y + h * pitch, 2) >= tol;
+        if (ok && free(x, y, w, h)) return { x: Math.round(x), y: Math.round(y), w, h };
+      }
+    }
+    return null;
+  };
+  const seen = new Set();
+  for (let n = 0; n < cells.length && n < 2000; n++) {
+    const c = cells[n], next = [];
+    for (let k = 0; k < c.w; k++) next.push([k, -1], [k, c.h]);
+    for (let k = 0; k < c.h; k++) next.push([-1, k], [c.w, k]);
+    for (const [i, j] of next) {
+      const x = c.x + i * pitch, y = c.y + j * pitch, key = `${Math.round(x / 4)},${Math.round(y / 4)}`;
+      if (x < -2 || y < -2 || x + pitch > W + 2 || y + pitch > H + 2 || seen.has(key)) continue;
+      seen.add(key);
+      if (!free(x, y, 1, 1)) continue;
+      const add = around(x, y);
+      if (add) cells.push(add);
+    }
+  }
+  return cells;
 }
 
 /* ---------- 3. fingerprints ---------- */
