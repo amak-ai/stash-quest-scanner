@@ -173,3 +173,25 @@ test('a container opened on top of the stash is counted on its own', () => {
   box.add([...stash.slice(0, 20), ...pouch, ...inside], P); box.add([...stash, ...pouch, ...inside], P);
   assert.deepEqual(box.matches().map((m) => m.i), [50, 51]);
 });
+
+// the padlock of the game, 17 x 17 pixels, brightness in steps of ten
+const PADLOCK = 'deeedccccccccddefdeedhmrvvulgddeeedddepuvuuuuphdeeedddftuuoorutpdeededemtogcccotsecdd'
+  + 'ecfotlccccltsfccdecfoskbccckssfcceeiprrqppppqrrpicedjqqqqqqqqqqqqjcddjqqqqqooqqqqqjcd'
+  + 'dippppoddippppicddioooonddiooooicddiooooneemooooiccdhnnnnnkkmnnnnhccdhmmmmmmmmmmmmhcd'
+  + 'dhmmmmmmmmmmmmgceeddccccddddccccce';
+function lockItem(img, it, x, y, k) {
+  const W = it.w * 63 * k, H = it.h * 63 * k, t = Math.round(k);
+  for (let j = y + t; j < y + H; j++) for (let i = x + t; i < x + W; i++) {
+    const p = (j * img.W + i) * 4, stripe = (i + j) % Math.round(12 * k) < 5 * k ? 13 : 0;
+    for (let c = 0; c < 3; c++) img.d[p + c] = img.d[p + c] * 0.415 + 13 + stripe;
+  }
+  for (let j = 0; j < 17; j++) for (let i = 0; i < 17; i++) { const v = (PADLOCK.charCodeAt(j * 17 + i) - 97) * 10; if (v > 60) img.rect(Math.round(x + W / 2 + (i - 8) * k), Math.round(y + H / 2 + (j - 8) * k), t, t, [v, v, v]); }
+}
+for (const k of [1, 2]) test(`locked items with stripes and a padlock are read at ${1080 * k}p`, () => {
+  const img = new Img(1920 * k, 1080 * k), want = [];
+  for (let n = 0; n < 20; n++) { const it = items[n], x = (1264 + (n % 5) * 126) * k, y = (90 + Math.floor(n / 5) * 126) * k; drawItem(img, it, x, y, k); lockItem(img, it, x, y, k); want.push(it.id); }
+  const got = names(new Scanner(lib).scan(img.d, img.W, img.H));
+  assert.ok(got.every((id) => want.includes(id)), 'no wrong names');
+  // these made-up items carry no name, which in the game settles most of the rest
+  assert.ok(got.length >= 10, `${got.length} of 20`);
+});

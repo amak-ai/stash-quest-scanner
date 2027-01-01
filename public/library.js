@@ -11,6 +11,51 @@ export function makePrint(rgba, W, H, w, h) {
   return out;
 }
 
+// the part of the picture that a padlock leaves free, as positions in the masked picture
+const openCache = new Map();
+function openPart(w, h) {
+  const k = w * 10 + h;
+  if (!openCache.has(k)) {
+    const u = SLOT / S, out = [];
+    artMask(w, h).forEach((o, n) => {
+      const c = (o / 3) | 0, x = ((c % (w * S)) + 0.5) * u - (w * SLOT) / 2, y = (Math.floor(c / (w * S)) + 0.5) * u - (h * SLOT) / 2;
+      if (Math.abs(x) > 10 || Math.abs(y) > 11) out.push(n);
+    });
+    openCache.set(k, Uint32Array.from(out));
+  }
+  return openCache.get(k);
+}
+
+// The padlock, 17 x 17 pixels at 1080p, brightness in steps of ten (a = black).
+const LK = 17, LOCK_ALL = Uint32Array.from({ length: LK * LK }, (_, i) => i);
+const LOCK = normalise(Float32Array.from('deeedccccccccddefdeedhmrvvulgddeeedddepuvuuuuphdeeedddftuuoorutpdeededemtogcccotsecdd'
+  + 'ecfotlccccltsfccdecfoskbccckssfcceeiprrqppppqrrpicedjqqqqqqqqqqqqjcddjqqqqqooqqqqqjcd'
+  + 'dippppoddippppicddioooonddiooooicddiooooneemooooiccdhnnnnnkkmnnnnhccdhmmmmmmmmmmmmhcd'
+  + 'dhmmmmmmmmmmmmgceeddccccddddccccce', (c) => (c.charCodeAt(0) - 97) * 10), LOCK_ALL).v;
+
+function padlock(rgba, W, H, { x, y, w, h }, s) {
+  const cx = x + (w * SLOT * s) / 2, cy = y + (h * SLOT * s) / 2, R = (LK - 1) / 2, N = LK + 2, buf = new Float32Array(N * N);
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const px = Math.round(cx + (i - R - 1) * s), py = Math.round(cy + (j - R - 1) * s), p = (py * W + px) * 4;
+    if (px >= 0 && py >= 0 && px < W && py < H) buf[j * N + i] = (rgba[p] + rgba[p + 1] + rgba[p + 2]) / 3;
+  }
+  const cut = new Float32Array(LK * LK);
+  for (let oy = 0; oy < 3; oy++) for (let ox = 0; ox < 3; ox++) {
+    for (let j = 0; j < LK; j++) for (let i = 0; i < LK; i++) cut[j * LK + i] = buf[(j + oy) * N + i + ox];
+    const c = normalise(cut, LOCK_ALL);
+    if (c.sd > 20 && dot(c.v, LOCK) > 0.75) return true;
+  }
+  return false;
+}
+
+// Is it certain enough to name the item? score: picture, cap: name, lead: distance to the best other item
+const sure = (score, cap, lead) => score >= 0.955 || (score >= 0.8 && cap >= 0.4 && score + cap >= 1.35)
+  // not a close match, for example because the game shows the item at a slightly different angle: it still counts
+  // if no other item comes near and the name does not speak against it
+  || (score >= 0.75 && cap >= 0.7 && lead >= 0.1) || (score >= 0.8 && cap >= 0.3 && lead >= 0.28) || (score >= 0.9 && cap >= 0.3 && lead >= 0.1);
+const sureLocked = (score, cap, lead) => score >= 0.97 || (score >= 0.55 && cap >= 0.75) || (score >= 0.55 && cap >= 0.45 && lead >= 0.12)
+  || (score >= 0.8 && cap >= 0.2 && lead >= 0.18) || (score >= 0.57 && cap >= 0.25 && lead >= 0.2);
+
 export class Library {
   // items: [{id, short, w, h}], bytes: all prints back to back, in the same order
   constructor(items, bytes) {
@@ -62,23 +107,32 @@ export class Library {
   }
 
   // Identify one cell. Returns null for empty slots and false for anything we cannot name with confidence.
+  // The game darkens a locked item, draws stripes over it and puts a padlock in the middle.
   match(rgba, W, H, cell, pitch) {
+    const lock = padlock(rgba, W, H, cell, pitch / SLOT);
+    return (lock && this.compare(rgba, W, H, cell, pitch, true)) || this.compare(rgba, W, H, cell, pitch, false);
+  }
+
+  compare(rgba, W, H, cell, pitch, lock) {
     const { x, y, w, h } = cell, s = pitch / SLOT, idx = artMask(w, h);
+    const open = lock && openPart(w, h);
+    const art = (v) => (lock ? normalise(v, open).v : v);
     const base = normalise(sampleArt(rgba, W, H, x, y, w, h, s), idx);
+    base.v = art(base.v);
     if (base.sd < 2.5) return null;
     const list = this.bucket(w, h);
     if (!list.length) return false;
     // dozens of keys share one picture, so keep everything close to the best, however many there are
-    const all = list.map((e) => ({ e, score: dot(base.v, e.v) })).sort((a, b) => b.score - a.score);
-    if (all[0].score < 0.55) return false;
+    const all = list.map((e) => ({ e, v: lock ? (e.open ??= art(e.v)) : e.v })).map((t) => ({ ...t, score: dot(base.v, t.v) })).sort((a, b) => b.score - a.score);
+    if (all[0].score < (lock ? 0.35 : 0.55)) return false;
     const top = all.filter((t, k) => k < 12 || t.score > all[0].score - 0.06);
     // sub-cell alignment: the border can be off by a pixel at uneven UI scales
     if (top[0].score < 0.985) {
       const R = top[0].score < 0.955 ? 3 : 1; // artwork is sometimes placed a little differently
       for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
         if (!dx && !dy) continue;
-        const v = normalise(sampleArt(rgba, W, H, x + dx * Math.max(1, s), y + dy * Math.max(1, s), w, h, s), idx).v;
-        for (const t of top) t.score = Math.max(t.score, dot(v, t.e.v));
+        const v = art(normalise(sampleArt(rgba, W, H, x + dx * Math.max(1, s), y + dy * Math.max(1, s), w, h, s), idx).v);
+        for (const t of top) t.score = Math.max(t.score, dot(v, t.v));
       }
       top.sort((a, b) => b.score - a.score);
     }
@@ -96,7 +150,9 @@ export class Library {
     }
     near.sort((a, b) => b.total - a.total);
     const a = near[0];
-    if (a.score < 0.955 && (a.score < 0.8 || a.cap < 0.4 || a.score + a.cap < 1.35)) return false;
+    let other = 0; // how well the best other item fits
+    for (const t of all) if (t.e.i !== a.e.i && t.score > other) other = t.score;
+    if (!(lock ? sureLocked : sure)(a.score, a.cap, a.score - other)) return false;
     const tick = tickScore(rgba, W, H, x + w * pitch, y + h * pitch, s);
     return {
       i: a.e.i, score: a.score, cap: a.cap,

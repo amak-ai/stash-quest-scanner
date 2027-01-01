@@ -253,6 +253,12 @@ function draw(r) {
   const lw = Math.max(2, r.pitch / 20);
   g.lineWidth = lw;
   for (const c of r.cells) {
+    if (c.m === false && c.w * c.h <= 2) { // larger ones are mostly weapons with parts on them, which look different every time
+      // say so when an item could not be read, instead of leaving it out without a word
+      const q = r.pitch * 0.3, x = c.x + lw, y = c.y + lw;
+      g.fillStyle = 'rgb(0 0 0 / .75)'; g.fillRect(x, y, q, q);
+      g.fillStyle = COLORS.past; g.font = `bold ${Math.round(q * 0.85)}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('?', x + q / 2, y + q / 2 + 1);
+    }
     if (!c.m) continue;
     let v = judge(c.m, items, needs);
     const rich = loot.has(items[c.m.i].id);
