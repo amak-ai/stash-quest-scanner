@@ -310,7 +310,7 @@ function renderList(found, whole, matches = []) {
       el('img', { src: `https://assets.tarkov.dev/${f.item.id}-icon.webp`, alt: '', loading: 'lazy' }),
       el('div', {}, el('h3', {}, link(f.item.name, f.item.wiki)), el('div', { className: 'count' }, ...parts), ...advice(f, whole), loot.has(f.item.id) ? el('p', { className: 'why' }, whyLoot(loot.get(f.item.id))) : null),
       f.unsure ? el('div', { className: 'note' }, f.alt.size ? `Could also be: ${[...f.alt].slice(0, 3).join(', ')}` : 'Could not read the found in raid mark on every one.') : null,
-      el('ul', { className: 'wants' }, ...f.wants.map(({ q, n }) => el('li', { title: n.text }, el('div', {}, link(q.name, q.wiki), q.trader ? ` (${q.trader}${q.maybe ? ', may not be in this mode' : ''})` : ''),
+      el('ul', { className: 'wants' }, ...sameTogether(f.wants).map(({ q, n }) => el('li', { title: n.text }, el('div', {}, link(q.name, q.wiki), q.trader ? ` (${q.trader}${q.maybe ? ', may not be in this mode' : ''})` : ''),
         el('span', {}, `${KIND[n.kind]}${n.kind === 'key' ? '' : ` ${n.n}`}${n.fir ? ', in raid' : ''}${n.items.length > 1 ? ', any of several' : ''}${n.wiki ? ', per wiki' : ''}`))))));
   }
   if (rich.size) box.append(el('h2', { className: 'listhead loothead' }, `${rich.size} valuable ${rich.size === 1 ? 'key' : 'keys'} ${where}`));
@@ -328,10 +328,21 @@ function renderList(found, whole, matches = []) {
   scroller.scrollTop = top;
 }
 
+// "1 x Marker" four times over reads better as "4 x Marker"
+function sameTogether(wants) {
+  const out = new Map();
+  for (const { q, n } of wants) {
+    const k = [q.id, n.kind, n.fir, n.wiki, ...n.items].join(), old = out.get(k);
+    if (old && n.kind !== 'key' && n.kind !== 'gear') old.n = { ...old.n, n: old.n.n + n.n };
+    else if (!old) out.set(k, { q, n });
+  }
+  return [...out.values()];
+}
+
 // What a quest asks for: items first, then its keys on a line of their own.
 function needCell(q, byId, withKeys, lead = null) {
   const text = (n) => `${byId.get(n.items[0]).name}${n.items.length > 1 ? ` or ${n.items.length - 1} more` : ''}`;
-  const goods = q.needs.filter((n) => n.kind !== 'key' && (state.gear || n.kind !== 'gear')).map((n) => `${n.n} x ${text(n)}${n.fir ? ' (found in raid)' : ''}`).join('; ');
+  const goods = sameTogether(q.needs.filter((n) => n.kind !== 'key' && (state.gear || n.kind !== 'gear')).map((n) => ({ q, n }))).map(({ n }) => n).map((n) => `${n.n} x ${text(n)}${n.fir ? ' (found in raid)' : ''}`).join('; ');
   const keys = withKeys ? q.needs.filter((n) => n.kind === 'key').map(text).join('; ') : '';
   return el('div', {}, lead, goods, keys ? el('div', { className: 'keys' }, `Keys: ${keys}`) : null);
 }
