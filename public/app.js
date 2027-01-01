@@ -26,12 +26,12 @@ const say = (text, bad = false) => { $('status').textContent = text; $('status')
 
 async function load() {
   try {
-    const get = async (f, kind) => { const r = await fetch(`data/${f}`); if (!r.ok) throw new Error('missing'); return r[kind](); };
+    const get = async (f, kind) => { const r = await fetch(`data/${f}`, { cache: 'no-cache' }); if (!r.ok) throw new Error('missing'); return r[kind](); };
     const [i, q, prints] = await Promise.all([get('items.json', 'json'), get('quests.json', 'json'), get('prints.bin', 'arrayBuffer')]);
     items = i; data = q;
     $('built').textContent = `Quest data from ${new Date(q.built).toLocaleDateString()}.`;
     const w = q.wiki, wc = $('wikicheck');
-    wc.firstElementChild.textContent = w ? `Checked against the wiki (${w.quests} quests): ${w.addedQuests.length} quests and ${w.addedItems.length} quest items added from there` : 'The wiki could not be reached at the last update, so quests come from tarkov.dev only';
+    wc.firstElementChild.textContent = w ? `Checked against the wiki (${w.quests} quests): ${w.addedQuests.length} quests and ${w.addedItems.length} quest items added from there${w.saved ? `. The wiki could not be read completely at the last update, so a copy from ${w.saved} was used` : ''}` : 'The wiki could not be reached at the last update, so quests come from tarkov.dev only';
     wc.lastElementChild.textContent = w ? `Added quests: ${w.addedQuests.join(', ') || 'none'}. Added items: ${w.addedItems.join(', ') || 'none'}.` : 'The next update tries again.';
     for (const o of $('mode').options) o.disabled = !data.modes[o.value];
     if (!data.modes[state.mode]) state.mode = 'regular';
