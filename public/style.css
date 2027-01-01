@@ -48,7 +48,7 @@ a { color: inherit; text-decoration-color: var(--dim); text-underline-offset: 2p
 .quest { display: grid; grid-template-columns: 24px minmax(180px, 300px) minmax(0, 1fr); gap: 4px 12px; padding: 9px 0; border-top: 1px solid var(--line); }
 .quest input { width: 17px; height: 17px; margin: 3px 0; }
 .quest small { display: block; color: var(--dim); font-size: 13px; }
-.quest.done { opacity: .5; }
+.quest.done { opacity: .75; }
 #totals { font-weight: 600; }
 #missing, #wikicheck { color: var(--dim); font-size: 14px; margin-bottom: 14px; } summary { cursor: pointer; }
 #level { width: 74px; } #search { width: 260px; max-width: 100%; }
@@ -76,7 +76,7 @@ progress { width: 100%; height: 10px; accent-color: var(--keep); }
 .items { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px 20px; }
 .items label { padding: 4px 0; } .items small { color: var(--keep); }
 body.pip { padding: 12px; } body.pip .wants li { font-size: 13px; }
-@media (max-width: 900px) { .station { grid-template-columns: minmax(0, 1fr) 130px; } .station > :last-child { grid-column: 1 / -1; } #qpanel { grid-template-columns: minmax(0, 1fr); } #view-scan { grid-template-columns: minmax(0, 1fr); } #panel { position: static; max-height: none; } .quest { grid-template-columns: 24px minmax(0, 1fr); } .quest > :last-child { grid-column: 2; } }
+@media (max-width: 900px) { #frame { min-height: 0; } .station { grid-template-columns: minmax(0, 1fr) 130px; } .station > :last-child { grid-column: 1 / -1; } #qpanel { grid-template-columns: minmax(0, 1fr); } #view-scan { grid-template-columns: minmax(0, 1fr); } #panel { position: static; max-height: none; } .quest { grid-template-columns: 24px minmax(0, 1fr); } .quest > :last-child { grid-column: 2; } }
 #version { font-size: 12px; font-weight: 400; opacity: .6; }
 
 .bal { margin: 3px 0 0; font-size: 14px; font-weight: 600; }

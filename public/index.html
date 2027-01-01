@@ -5,11 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="feedback" content="https://github.com/amak-ai/stash-quest-scanner/issues/new?template=problem.md">
 <title>Stash Quest Scanner</title>
+<meta name="description" content="Share your Escape from Tarkov window and see which items in your stash your open quests and hideout still need.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data: https://assets.tarkov.dev; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='2' y='2' width='12' height='12' fill='none' stroke='%237ddc6f' stroke-width='3'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
+<script src="boot.js"></script>
 </head>
 <body>
 <header>
-  <h1>Stash Quest Scanner <small class="beta">BETA</small> <small id="version">v9</small></h1>
+  <h1>Stash Quest Scanner <small class="beta">BETA</small> <small id="version">v10</small></h1>
   <nav role="tablist">
     <button role="tab" id="tab-scan" aria-controls="view-scan" aria-selected="true">Scan</button>
     <button role="tab" id="tab-quests" aria-controls="view-quests" aria-selected="false">My quests</button>
@@ -39,7 +43,7 @@
       <label><input type="checkbox" id="inverse"> Mark items nothing needs</label>
     </div>
     <p id="status" role="status">Loading item data...</p>
-    <div id="frame"><canvas id="view" hidden></canvas>
+    <div id="frame"><canvas id="view" role="img" aria-label="Last picture of the game, with a frame around every item that is needed. The same items are in the list." hidden></canvas>
       <div id="intro">
         <h2>Find the quest items in your stash</h2>
         <ol>
