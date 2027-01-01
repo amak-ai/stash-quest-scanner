@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stash Quest Scanner</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Stash Quest Scanner <small id="version">v7</small></h1>
+  <nav role="tablist">
+    <button role="tab" id="tab-scan" aria-controls="view-scan" aria-selected="true">Scan</button>
+    <button role="tab" id="tab-quests" aria-controls="view-quests" aria-selected="false">My quests</button>
+    <button role="tab" id="tab-kappa" aria-controls="view-kappa" aria-selected="false">Kappa</button>
+    <button role="tab" id="tab-hideout" aria-controls="view-hideout" aria-selected="false">Hideout</button>
+  </nav>
+  <label>Mode <select id="mode"><option value="regular">PvP</option><option value="pve">PvE</option><option value="pvp-season">PvP season</option></select></label>
+</header>
+
+<main id="view-scan" role="tabpanel" aria-labelledby="tab-scan">
+  <section class="stage">
+    <div class="bar">
+      <button id="share" class="primary" disabled>Share game window</button>
+      <button id="count" hidden>Count whole stash</button>
+      <button id="box" hidden>Add a container</button>
+      <button id="pop" hidden>Pop out list</button>
+      <label class="file">Open screenshot<input id="file" type="file" accept="image/*" disabled></label>
+      <label>Scans per second <select id="fps"><option>1</option><option selected>2</option><option>4</option></select></label>
+      <label><input type="checkbox" id="hideon"> Hideout items</label>
+      <label><input type="checkbox" id="lootkeys"> Valuable keys</label>
+      <label><input type="checkbox" id="showpast"> Items of finished quests</label>
+      <label><input type="checkbox" id="inverse"> Mark items nothing needs</label>
+    </div>
+    <p id="status" role="status">Loading item data...</p>
+    <div id="frame"><canvas id="view" hidden></canvas>
+      <div id="intro">
+        <h2>Find the quest items in your stash</h2>
+        <ol>
+          <li>Set Tarkov to <b>borderless</b> in the graphics settings. Fullscreen usually shares a black picture.</li>
+          <li>Press <b>Share game window</b> and pick Escape from Tarkov.</li>
+          <li>Open your stash. Quest items get a frame here, with the quests that want them listed alongside.</li>
+        </ol>
+        <p>The picture is read inside your browser and never uploaded.</p>
+      </div>
+    </div>
+    <p id="cellinfo">Point at an item to see what it was read as and why it is framed or not.</p>
+    <ul class="legend">
+      <li class="keep">Keep for a quest</li><li class="key">Key for a quest</li><li class="loot">Valuable key, good loot behind the door</li><li class="build">For the hideout</li><li class="extra">More than you need, can be sold</li><li class="fir">Only counts if found in raid, this one is not</li><li class="check">Check it yourself</li><li class="past">Recognised, but you ticked its quests as finished</li>
+    </ul>
+  </section>
+  <aside id="panel"><div id="list"></div></aside>
+</main>
+
+<main id="view-quests" role="tabpanel" aria-labelledby="tab-quests" hidden>
+  <div class="bar top">
+    <button id="qscan" class="primary" disabled>Scan finished quests</button>
+    <label class="file">Open task screenshots<input id="qfiles" type="file" accept="image/*" multiple disabled></label>
+  </div>
+  <section id="qpanel" hidden aria-label="Quest scan">
+    <div>
+      <h2>Scan your finished quests</h2>
+      <ol>
+        <li>In the game, open <b>Traders</b>, pick a trader and go to <b>Tasks</b>. Use the list view, not the tiles.</li>
+        <li>Tick <b>Show completed</b>, leave <b>Show locked</b> off, and scroll slowly through the list with every section open.</li>
+        <li>Untick <b>Show completed</b> and scroll again. The list does not say which quests are still running, so this second look sorts them out.</li>
+        <li>Repeat for the other traders, then press the green button below.</li>
+      </ol>
+      <p id="qstatus" role="status"></p>
+      <ul id="qtraders"></ul>
+    </div>
+    <div>
+      <h3 id="qhead"></h3>
+      <div id="qfound"></div>
+      <p id="qwarn" class="warn"></p>
+      <div class="bar"><button id="qapply" class="primary" disabled>Tick quests</button><button id="qcancel">Cancel</button></div>
+    </div>
+  </section>
+  <div class="bar">
+    <input id="search" type="search" placeholder="Search quests or items" aria-label="Search quests or items">
+    <label>Up to level <input id="level" type="number" min="0" max="79" placeholder="any"></label>
+    <label>Faction <select id="faction"><option>Any</option><option>USEC</option><option>BEAR</option></select></label>
+    <label><input type="checkbox" id="kappa"> Kappa only</label>
+    <label><input type="checkbox" id="keys" checked> Include keys</label>
+    <label><input type="checkbox" id="gear"> Include gear for kill quests</label>
+    <label><input type="checkbox" id="showdone"> Show completed</label>
+    <label id="maybebox"><input type="checkbox" id="maybe"> Include quests that may not be in this mode</label>
+  </div>
+  <p>Tick the quests you have finished. Earlier quests in the chain are ticked with them, and their items are no longer marked.</p>
+  <p id="totals"></p>
+  <details id="nopicture"><summary></summary><p></p></details>
+  <details id="missing" hidden><summary></summary><p></p></details>
+  <details id="wikicheck"><summary></summary><p></p></details>
+  <div id="quests"></div>
+</main>
+
+<main id="view-hideout" role="tabpanel" aria-labelledby="tab-hideout" hidden>
+  <h2>Hideout</h2>
+  <p>Choose the level you have already built for each station. Items for all higher levels are marked in your stash. Your stash size counts too, so set it to the level your game edition started with.</p>
+  <div id="stations"></div>
+</main>
+
+<main id="view-kappa" role="tabpanel" aria-labelledby="tab-kappa" hidden><div id="kappa-body"></div></main>
+
+<dialog id="report" aria-labelledby="report-head">
+  <h2 id="report-head">Report a problem</h2>
+  <p>This saves two files to your PC: the last picture, and a text file with what was read in it. Nothing is sent by itself.</p>
+  <p class="warn">The picture shows your game window as it was. Check it before you share it.</p>
+  <label>What went wrong? <textarea id="report-text" rows="4" placeholder="For example: the CPU fan at the top left has no frame"></textarea></label>
+  <div class="bar"><button id="report-save" class="primary">Save both files</button><a id="report-link" target="_blank" rel="noopener" hidden>Open the feedback page</a><button id="report-close">Close</button></div>
+</dialog>
+
+<footer><button id="report-open">Report a problem</button> Unofficial fan tool, not affiliated with Battlestate Games. Data and icons from <a href="https://tarkov.dev" target="_blank" rel="noopener">tarkov.dev</a>, text recognition by <a href="https://github.com/naptha/tesseract.js" target="_blank" rel="noopener">Tesseract.js</a>, quest pages on the <a href="https://escapefromtarkov.fandom.com/" target="_blank" rel="noopener">Escape from Tarkov Wiki</a>. <span id="built"></span></footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>
