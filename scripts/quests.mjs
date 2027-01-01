@@ -25,7 +25,7 @@ export function buildHideout(data, tr, known) {
   })).filter((s) => s.levels.some((l) => l.needs.length)).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export const SCHEMA = 8; // raise when the shape of quests.json changes
+export const SCHEMA = 9; // raise when the shape of quests.json changes
 
 // Items a quest or hideout level asks for that the scanner has no picture of, so nothing goes missing unnoticed.
 export function withoutPicture(data, hideout, tr, known) {
@@ -75,10 +75,13 @@ export function buildQuests(data, tr, traders, known, keyIds = new Set()) {
       const items = list(k.keys).filter((x) => known.has(x));
       if (items.length && !needs.some((q) => q.kind === 'key' && q.items.includes(items[0]))) needs.push({ id: `${task.id}-key${i}`, kind: 'key', n: 1, fir: false, opt: false, items, text: 'Key used in this quest' });
     }
+    const loose = list(task.taskRequirements).filter((r) => list(r.status).includes('complete') && list(r.status).length > 1).map((r) => idOf(r.task)).filter(Boolean);
     out.push({
       id: task.id, name: plainName(t(task.name)), trader: story || traders[task.trader] || '', level: task.minPlayerLevel || 0,
       kappa: !!task.kappaRequired, faction: task.factionName || 'Any', wiki: task.wikiLink || '',
-      req: list(task.taskRequirements).filter((r) => list(r.status).includes('complete')).map((r) => r.task).filter(Boolean), needs,
+      // only "must be complete" proves that the earlier quest is finished; "complete or failed" and "active or complete" do not
+      req: list(task.taskRequirements).filter((r) => list(r.status).join() === 'complete').map((r) => idOf(r.task)).filter(Boolean),
+      ...(loose.length ? { loose } : {}), needs,
       ...(list(task.traderRequirements).length ? { traders: list(task.traderRequirements).map((r) => ({ name: traders[r.trader ?? r.trader_id] || r.name || '', type: r.requirementType, value: r.value ?? r.level })) } : {}),
     });
   };

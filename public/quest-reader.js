@@ -50,13 +50,15 @@ function distance(a, b, max) {
   }
   return prev[b.length];
 }
-// "Part 1" and "Part 2" differ by one letter, so the numbers have to agree exactly
-const digits = (s) => (s.match(/\d+/g) || []).join();
+// "Part 1" and "Part 2" differ by one letter, so words with a number in them have to agree exactly ("1o" is no 1)
+const digits = (s) => (s.match(/\S*\d\S*/g) || []).join();
+// "Special Offer" is not a badly read "Special Order": the errors must not all sit in one word
+const wordsFit = (a, b) => { const x = a.split(' '), y = b.split(' '); return x.length !== y.length || x.every((w, i) => { const max = Math.max(1, Math.floor(y[i].length / 4)); return distance(w, y[i], max) <= max; }); };
 
 export function nameMatcher(quests) {
   const names = new Map();
   for (const q of quests) { const k = norm(q.name); if (k) (names.get(k) ?? names.set(k, []).get(k)).push(q.id); }
-  return (text) => {
+  const match = (text) => {
     const t = norm(text);
     if (t.length < 3) return null;
     if (names.has(t)) return names.get(t);
@@ -65,13 +67,16 @@ export function nameMatcher(quests) {
       const max = Math.floor(k.length * 0.2);
       if (!max || digits(k) !== digits(t)) continue;
       const d = distance(t, k, max);
-      if (d > max) continue;
+      if (d > max || !wordsFit(t, k)) continue;
       if (d < bestD) { second = bestD; bestD = d; best = ids; } else if (d < second) second = d;
     }
     if (best && second > bestD) return best;
     if (/(\.\.\.|…)\s*$/.test(text) && t.length >= 10) { const hits = [...names].filter(([k]) => k.startsWith(t)); if (hits.length === 1) return hits[0][1]; }
     return null;
   };
+  // every quest that an unreadable name could stand for
+  match.near = (text) => { const t = norm(text); return [...names].filter(([k]) => { const max = Math.floor(k.length * 0.35); return distance(t, k, max) <= max; }).flatMap(([, ids]) => ids); };
+  return match;
 }
 
 /* ---------- the screen ---------- */
@@ -125,13 +130,12 @@ export async function readTasks(rgba, W, H, ocr, match) {
 
   // 2. the list
   const list = toRows(await words(rgba, W, H, { x: 64 * s, y: 484 * s, w: 660 * s, h: 876 * s }, ocr, true), s);
-  const quests = [];
-  let unknown = 0;
+  const quests = [], unread = [];
   for (const r of list) {
     const { status, rest } = splitStatus(r.words), text = textOf(rest);
     if (/^(loyalty level|essential tasks|operational tasks)/i.test(text) || norm(text).length < 3) continue;
     const ids = match(text);
-    if (ids) quests.push({ ids, status, text }); else unknown++;
+    if (ids) quests.push({ ids, status, text }); else unread.push(...(match.near?.(text) ?? []));
   }
 
   // 3. the opened quest says what state it is in
@@ -142,7 +146,7 @@ export async function readTasks(rgba, W, H, ocr, match) {
     // the location stands between the name and the state, so try ever shorter beginnings
     for (let n = st.rest.length; st.status && n > 0 && !opened; n--) { const ids = match(textOf(st.rest.slice(0, n))); if (ids) opened = { ids, status: st.status }; }
   }
-  return { show, locked: !!locked, quests, opened, unknown, ...(await readProfile(rgba, W, H, s, ocr)) };
+  return { show, locked: !!locked, quests, opened, unread, ...(await readProfile(rgba, W, H, s, ocr)) };
 }
 
 // Trader cards, player level and game mode.
@@ -195,7 +199,11 @@ function romanLevel(rgba, W, x, y, s) {
 
 /* ---------- adding up several looks ---------- */
 export class QuestScan {
-  constructor() { this.done = new Map(); this.open = new Set(); this.passes = new Map(); this.profile = { traders: {} }; }
+  // quests: all quests of the mode, to know whose they are
+  constructor(quests = []) {
+    this.done = new Map(); this.open = new Set(); this.passes = new Map(); this.profile = { traders: {} };
+    this.byId = new Map(quests.map((q) => [q.id, q])); this.blurred = new Set(); this.twins = new Set(); this.running = new Map(); this.seenAt = new Map();
+  }
 
   add(r) {
     for (const [k, v] of Object.entries(r.traders)) {
@@ -206,17 +214,43 @@ export class QuestScan {
     if (r.level) this.profile.level = r.level;
     if (r.mode) this.profile.mode = r.mode;
     const mark = (ids, status) => ids.forEach((id) => (status === 'done' ? this.done.set(id, true) : status === 'open' ? this.open.add(id) : 0));
-    if (r.opened) mark(r.opened.ids, r.opened.status);
+    // several quests can share a name, which says nothing about which of them it is (BEAR and USEC versions are one)
+    const note = (ids) => { const any = ids.filter((id) => this.byId.get(id)?.faction === 'Any').length; if (any > 1 || (any && any < ids.length)) ids.forEach((id) => this.twins.add(id)); };
+    if (r.opened) { note(r.opened.ids); mark(r.opened.ids, r.opened.status); }
     if (r.locked) return 'locked'; // locked quests would be mistaken for finished ones
     if (r.selected) { const p = this.passes.get(r.selected) ?? { show: false, open: false }; p[r.show ? 'show' : 'open'] = true; this.passes.set(r.selected, p); }
+    if (!r.show) for (const id of r.unread ?? []) this.blurred.add(id);
     for (const q of r.quests) {
+      note(q.ids);
+      if (r.selected) q.ids.forEach((id) => this.seenAt.set(id, r.selected));
       if (q.status) mark(q.ids, q.status);
       else if (!r.show) mark(q.ids, 'open');
       else q.ids.forEach((id) => this.done.has(id) || this.done.set(id, false)); // finished, unless the second pass shows it as open
+      if (!r.show && r.selected) (this.running.get(r.selected) ?? this.running.set(r.selected, new Set()).get(r.selected)).add(q.ids[0]);
     }
     return 'ok';
   }
 
   finished() { return [...this.done.keys()].filter((id) => !this.open.has(id)); }
+  // Running for certain, which proves that everything before them is finished.
+  started() { return [...this.open].filter((id) => !this.twins.has(id)); }
   unchecked() { return [...this.passes].filter(([, p]) => p.show && !p.open).map(([t]) => t); }
+
+  // Finished beyond doubt: the game says so, or a later quest could not have been started otherwise.
+  proven() {
+    const out = new Set([...this.done].filter(([id, sure]) => sure && !this.twins.has(id)).map(([id]) => id)), todo = [...this.started(), ...out];
+    while (todo.length) for (const r of this.byId.get(todo.pop())?.req ?? []) if (!out.has(r)) { out.add(r); todo.push(r); }
+    return out;
+  }
+
+  // Finished quests that may just as well be running: a wrong tick hides items that are still needed.
+  doubtful() {
+    const proven = this.proven();
+    return new Set(this.finished().filter((id) => {
+      if (this.twins.has(id)) return true;
+      if (proven.has(id)) return false;
+      const q = this.byId.get(id);
+      return !this.passes.get(this.seenAt.get(id) ?? q?.trader)?.open || this.blurred.has(id) || (q?.req ?? []).some((k) => this.open.has(k));
+    }));
+  }
 }

@@ -5,7 +5,7 @@ export function activeQuests(quests, o) {
   // the BEAR and USEC versions of a quest ask for the same things: count them once
   return open.filter((q) => {
     if (q.faction === 'Any') return true;
-    const k = `${q.name}|${q.needs.map((n) => `${n.kind}${n.n}${n.items[0]}`).sort()}`;
+    const k = `${q.name}|${q.needs.map((n) => `${n.kind} ${n.n} ${n.fir} ${[...n.items].sort()}`).sort().join('|')}`;
     return !seen.has(k) && seen.add(k);
   });
 }
@@ -16,8 +16,8 @@ const MONEY = new Set(['5449016a4bdc2d6f028b456f', '5696686a4bdc2da3298b456a', '
 export function needsByItem(quests, o, hideout = []) {
   const map = new Map();
   for (const q of quests) for (const n of q.needs) {
-    if ((!o.keys && n.kind === 'key') || (!o.gear && n.kind === 'gear')) continue;
-    for (const id of n.items) if (!MONEY.has(id)) (map.get(id) ?? map.set(id, []).get(id)).push({ q, n });
+    if ((!o.keys && n.kind === 'key') || (!o.gear && n.kind === 'gear') || o.given?.has(n.id)) continue;
+    for (const id of new Set(n.items)) if (!MONEY.has(id)) (map.get(id) ?? map.set(id, []).get(id)).push({ q, n });
   }
   for (const { q, n, item } of hideout) if (!MONEY.has(item)) (map.get(item) ?? map.set(item, []).get(item)).push({ q, n });
   return map;
@@ -26,14 +26,13 @@ export function needsByItem(quests, o, hideout = []) {
 // Completing a quest implies everything before it is complete too.
 export function withPrerequisites(id, quests) {
   const byId = new Map(quests.map((q) => [q.id, q])), out = new Set(), todo = [id];
-  // ticking one faction's version ticks the other as well
-  const start = byId.get(id);
-  if (start && start.faction && start.faction !== 'Any') todo.push(...quests.filter((q) => q.name === start.name && q.faction !== 'Any').map((q) => q.id));
   while (todo.length) {
-    const k = todo.pop();
+    const k = todo.pop(), q = byId.get(k);
     if (out.has(k)) continue;
     out.add(k);
-    todo.push(...(byId.get(k)?.req ?? []));
+    todo.push(...(q?.req ?? []));
+    // ticking one faction's version ticks the other as well
+    if (q?.faction && q.faction !== 'Any') todo.push(...quests.filter((t) => t.name === q.name && t.faction !== 'Any').map((t) => t.id));
   }
   return out;
 }
@@ -75,45 +74,59 @@ export function judge(m, items, needs) {
   return m.also.some((i) => idsOf(items[i]).some((id) => needs.has(id))) ? 'check' : null;
 }
 
+const doubt = (m) => (m.also?.length ? 1 : 0);
+
 // Have against need. Found in raid needs are served first and only by found in raid items; the rest takes what
 // is left. wants: what the page shows; all: also what filters hide and the hideout, so that nothing still
 // useful is called spare. "Any of several" goals never count as missing, but are kept back before selling.
-export function balance(have, wants, all = wants) {
-  const sum = (list, f) => list.filter(({ n }) => n.kind !== 'key' && f(n)).reduce((t, { n }) => t + (n.kind === 'gear' || n.kind === 'have' ? Math.min(1, n.n) : n.n), 0);
+// shown: wants plus what the lookalikes are wanted for, because any of them could be one of those.
+export function balance(have, wants, all = wants, shown = wants) {
+  const reused = (n) => n.kind === 'key' || n.kind === 'gear';
+  const sum = (list, f) => list.filter(({ n }) => !reused(n) && f(n)).reduce((t, { n }) => t + n.n, 0);
   const one = (n) => n.items.length === 1, several = (n) => n.items.length > 1;
+  // of lookalikes the certain ones are kept first
+  have = [...have].sort((a, b) => doubt(a) - doubt(b));
   const fir = have.filter((m) => m.fir === true), unclear = have.filter((m) => m.fir === null), plain = have.filter((m) => m.fir === false);
   const left = (list) => {
-    const F = sum(list, (n) => one(n) && n.fir), N = sum(list, (n) => one(n) && !n.fir), Af = sum(list, (n) => several(n) && n.fir), A = sum(list, (n) => several(n) && !n.fir);
+    // one copy serves every goal that only uses it: gear is asked for, a second key is just not sold
+    const gear = list.some(({ n }) => n.kind === 'gear' && one(n)) ? 1 : 0, use = !gear && list.some(({ n }) => reused(n)) ? 1 : 0;
+    const F = sum(list, (n) => one(n) && n.fir), N = sum(list, (n) => one(n) && !n.fir) + gear, Af = sum(list, (n) => several(n) && n.fir), A = sum(list, (n) => several(n) && !n.fir) + use;
     const missFir = Math.max(0, F - fir.length), rest = fir.slice(F), missAny = Math.max(0, N - plain.length - unclear.length - rest.length);
-    // unclear ones might be found in raid after all, so they are not given away while such items are wanted
-    const hold = F + Af > fir.length ? unclear.length : 0, free = [...plain, ...(hold ? [] : unclear), ...rest.slice(Af)];
-    const spare = Math.max(0, free.length - Math.max(0, N + A - (hold ? unclear.length : 0)));
+    // unclear ones might be found in raid after all, so as many as such items are wanted do not count for the rest
+    // (a lookalike with a mark may turn out to be the other item)
+    const short = Math.max(0, F + Af - fir.filter((m) => !doubt(m)).length), hold = short > 0;
+    const free = [...plain, ...(hold ? [] : unclear), ...rest.slice(Af)].sort((a, b) => doubt(a) - doubt(b));
+    const spare = Math.max(0, free.length - Math.max(0, N + A - (hold ? Math.max(0, unclear.filter((m) => !doubt(m)).length - short) : 0)));
     return { missFir, missAny, spare: spare ? free.slice(-spare) : [] };
   };
-  const open = left(wants), total = left(all);
-  return { missFir: open.missFir, missAny: open.missAny, unclear: unclear.length, spare: total.spare, later: Math.max(0, open.spare.length - total.spare.length) };
+  const open = left(wants), total = left(all), seen = shown === wants ? open : left(shown);
+  return { missFir: open.missFir, missAny: open.missAny, unclear: unclear.length, spare: total.spare, later: Math.max(0, seen.spare.length - total.spare.length), shared: wants.some(({ n }) => several(n) && !reused(n)) };
 }
 
 // Collect matches into one entry per wanted item.
 export function tally(matches, items, needs, all = needs) {
-  const map = new Map();
+  const map = new Map(), at = new Map(items.map((it, i) => [it.id, i]));
+  const wantsOf = (from, ...list) => list.flatMap((i) => idsOf(items[i])).flatMap((id) => from.get(id) || []).filter((w, k, l) => l.findIndex((v) => v.n === w.n && v.q === w.q) === k);
   for (const m of matches) {
     const verdict = judge(m, items, needs);
     if (!verdict) continue;
     let i = m.i;
     if (!idsOf(items[i]).some((id) => needs.has(id))) i = m.also.find((k) => idsOf(items[k]).some((id) => needs.has(id)));
-    const e = map.get(i) ?? map.set(i, { item: items[i], total: 0, fir: 0, unsure: 0, have: [], alt: new Set(), wants: idsOf(items[i]).flatMap((id) => needs.get(id) || []) }).get(i);
+    // every build of a weapon counts as that weapon, unless something asks for this very build
+    const { id, base } = items[i];
+    if (base && at.has(base) && !needs.has(id) && !all.has(id)) i = at.get(base);
+    const e = map.get(i) ?? map.set(i, { item: items[i], i, total: 0, fir: 0, unsure: 0, have: [], alt: new Set(), also: new Set(), wants: wantsOf(needs, i) }).get(i);
     e.total++;
     e.have.push(m);
     if (m.fir) e.fir++;
     if (verdict === 'check') e.unsure++;
-    for (const k of [m.i, ...m.also]) if (k !== i) e.alt.add(items[k].name);
+    for (const k of [m.i, ...m.also]) if (k !== i && items[k].base !== items[i].id) { e.alt.add(items[k].name); e.also.add(k); }
   }
   for (const e of map.values()) {
     const sum = (f) => e.wants.filter(({ n }) => n.kind !== 'key' && f(n)).reduce((a, { n }) => a + n.n, 0);
     e.needFir = sum((n) => n.fir);
     e.need = sum(() => true);
-    e.bal = e.item.stack ? null : balance(e.have, e.wants, idsOf(e.item).flatMap((id) => all.get(id) || []));
+    e.bal = e.item.stack ? null : balance(e.have, e.wants, wantsOf(all, e.i, ...e.also), wantsOf(needs, e.i, ...e.also));
     e.group = e.wants.some(({ n }) => n.kind !== 'key' && n.kind !== 'build') ? 'quest' : e.wants.some(({ n }) => n.kind === 'key') ? 'key' : 'build';
   }
   return [...map.values()].sort((a, b) => a.item.name.localeCompare(b.item.name));

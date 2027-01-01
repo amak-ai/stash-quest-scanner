@@ -53,13 +53,14 @@ function refresh() {
     quests = [...quests, ...data.modes.regular.filter((q) => !here.has(q.name.toLowerCase())).map((q) => ({ ...q, maybe: true }))];
   }
   stations = data.hideout?.[state.mode] || [];
-  needs = needsByItem(activeQuests(quests, { ...state, done: doneSet() }), state, state.hideon ? hideoutNeeds(stations, state.built[state.mode] || {}) : []);
+  const given = new Set(state.handed[state.mode] || []); // Collector items already handed over
+  needs = needsByItem(activeQuests(quests, { ...state, done: doneSet() }), { ...state, given }, state.hideon ? hideoutNeeds(stations, state.built[state.mode] || {}) : []);
   const ticked = doneSet();
   past = needsByItem(quests.filter((q) => ticked.has(q.id)), state);
   any = needsByItem(quests, { keys: true, gear: true });
   loot = new Map(state.lootkeys ? items.map((it) => [it.id, lootKey(it, state.mode)]).filter(([, v]) => v) : []);
   // what is still useful in any way, whatever the filters say
-  all = needsByItem(activeQuests(quests, { done: ticked, faction: state.faction, level: 0, kappa: false }), { keys: true, gear: state.gear }, hideoutNeeds(stations, state.built[state.mode] || {}));
+  all = needsByItem(activeQuests(quests, { done: ticked, faction: state.faction, level: 0, kappa: false }), { keys: true, gear: true, given }, hideoutNeeds(stations, state.built[state.mode] || {}));
   renderQuests();
   renderKappa();
   renderHideout();
@@ -138,7 +139,7 @@ function show(r) {
   const missed = r.cells.filter((c) => c.m === false).length, tail = missed ? ` ${missed} not recognised.` : '';
   if (r.still) say(r.cells.length ? `Recognised ${named.length} items in the screenshot.${tail}` : 'No inventory found in this picture. Use an uncropped, full-size screenshot of the stash.', !r.cells.length);
   else if (stream) {
-    if (counter && !counter.finished) say(counter.lost ? 'Lost track. Scroll back up a little, then continue more slowly.' : boxes.length ? (counter.map.size ? `Container ${boxes.length}: ${counter.map.size} items. Scroll it if it is long. Press Add a container before opening the next one.` : `Container ${boxes.length}: open it in the game now. If nothing is counted, drag its window a little sideways.`) : `Counting: ${counter.map.size} items so far. Scroll slowly from top to bottom, then press Add a container for each case you open.`, counter.lost);
+    if (counter && !counter.finished) say(counter.lost ? (boxes.length ? 'Lost track of this container. Scroll it back up a little. If this is the next one, press Add a container.' : 'Lost track. Scroll back up a little, then continue more slowly.') : boxes.length ? (counter.map.size ? `Container ${boxes.length}: ${counter.map.size} items. Scroll it if it is long. Press Add a container before opening the next one.` : `Container ${boxes.length}: open it in the game now. If nothing is counted, drag its window a little sideways.`) : `Counting: ${counter.map.size} items so far. Scroll slowly from top to bottom, then press Add a container for each case you open.`, counter.lost);
     else say(named.length ? `Recognised ${named.length} items.${tail}` : 'No stash visible yet. If the picture is black, switch the game to borderless.');
   }
   const matches = counter ? [...boxes, counter].flatMap((c) => c.matches()).map((m) => prefer(m, items, needs, past, any, loot)) : r.cells.filter((c) => c.m).map((c) => c.m);
@@ -188,7 +189,8 @@ function advice(f, whole) {
   const plain = extra.filter((m) => m.fir === false).length;
   if (extra.length) line('sell', `You can sell ${extra.length}${missFir && plain === extra.length ? ' (not found in raid)' : ''}${f.alt.size ? ', but check which is which first' : ''}`);
   if (later) line('hold', `Keep ${later} more: ${state.hideon ? 'quests hidden by your filters want' : 'the hideout or quests hidden by your filters want'} them`);
-  if (!out.length) line('enough', whole ? 'Enough, keep them all' : 'Enough in view, keep them all');
+  if (!out.length && f.bal.shared) line('enough', 'Keep them all. They also count for a goal that accepts several items');
+  else if (!out.length) line('enough', whole ? 'Enough, keep them all' : 'Enough in view, keep them all');
   return out;
 }
 
@@ -300,9 +302,9 @@ async function readFrame(bitmap) {
     if (r?.mode && r.mode !== state.mode && data.modes[r.mode]) {
       // progress is kept per game mode, so follow the one shown in the game
       state.mode = $('mode').value = r.mode;
-      session.scan = new QuestScan();
       session.note = `Switched to ${$('mode').selectedOptions[0].text}, as shown in the game.`;
       refresh();
+      session.scan = new QuestScan(quests);
       r = await readTasks(px, W, H, ocr, nameMatcher(quests));
       if (session !== qscan) return false;
     }
@@ -317,7 +319,7 @@ async function readFrame(bitmap) {
 }
 
 function startScan(status) {
-  qscan = { scan: new QuestScan(), off: new Set(), status, note: '' };
+  qscan = { scan: new QuestScan(quests), off: new Set(), on: new Set(), status, note: '' };
   $('qpanel').hidden = false;
   renderScan();
 }
@@ -325,29 +327,29 @@ function endScan() { qscan = null; $('qpanel').hidden = true; }
 
 function renderScan() {
   if (!qscan) return;
-  const { scan, off } = qscan, byId = new Map(quests.map((q) => [q.id, q]));
+  const { scan, off, on } = qscan, doubt = scan.doubtful(), ticked = (q) => on.has(q.id) || (!off.has(q.id) && !doubt.has(q.id)), byId = new Map(quests.map((q) => [q.id, q]));
   $('qstatus').textContent = [qscan.note, qscan.status].filter(Boolean).join(' ');
-  $('qtraders').replaceChildren(...[...scan.passes].map(([t, p]) => el('li', {}, `${t}: ${p.show && p.open ? 'both looks done' : p.show ? 'now untick "Show completed"' : 'now tick "Show completed"'}`)));
+  $('qtraders').replaceChildren(...[...scan.passes].map(([t, p]) => el('li', {}, `${t}: ${p.show && p.open ? `both looks done, ${scan.running.get(t)?.size || 0} running quests seen. If you have more, scroll through once more without completed ones` : p.show ? 'now untick "Show completed"' : 'now tick "Show completed"'}`)));
   const found = scan.finished().map((id) => byId.get(id)).filter(Boolean).sort((a, b) => a.trader.localeCompare(b.trader) || a.name.localeCompare(b.name));
-  const chosen = found.filter((q) => !off.has(q.id));
+  const chosen = found.filter(ticked);
   $('qhead').textContent = found.length ? `${found.length} finished quests found` : 'No finished quests found yet';
   $('qfound').replaceChildren(...found.map((q) => {
-    const box = el('input', { type: 'checkbox', checked: !off.has(q.id) });
-    box.onchange = () => { box.checked ? off.delete(q.id) : off.add(q.id); renderScan(); };
+    const box = el('input', { type: 'checkbox', checked: ticked(q) });
+    box.onchange = () => { off[box.checked ? 'delete' : 'add'](q.id); on[box.checked ? 'add' : 'delete'](q.id); renderScan(); };
     return el('label', {}, box, ` ${q.name}`);
   }));
-  const open = scan.unchecked();
-  $('qwarn').textContent = open.length && found.length ? `Not compared with running quests yet: ${open.join(', ')}. Untick any quest here that you have not finished.` : '';
+  const open = scan.unchecked(), unsure = found.filter((q) => doubt.has(q.id)).length;
+  $('qwarn').textContent = [unsure ? `${unsure} of them may still be running and are not ticked. Tick the ones you have finished.` : '', open.length && found.length ? `Not compared with running quests yet: ${open.join(', ')}.` : ''].filter(Boolean).join(' ');
   $('qapply').textContent = `Tick ${chosen.length} quests`;
   $('qapply').disabled = !chosen.length && !scan.open.size;
 }
 
 function applyScan() {
-  const { scan, off } = qscan, s = doneSet(), before = s.size;
+  const { scan, off, on } = qscan, doubt = scan.doubtful(), s = doneSet(), before = s.size;
   const running = new Set([...scan.open, ...off]);
-  for (const id of scan.finished()) if (!off.has(id)) for (const k of withPrerequisites(id, quests)) s.add(k);
+  for (const id of scan.finished()) if (on.has(id) || (!off.has(id) && !doubt.has(id))) for (const k of withPrerequisites(id, quests)) s.add(k);
   // a running quest proves that everything before it is finished
-  for (const id of scan.open) for (const k of withPrerequisites(id, quests)) if (k !== id) s.add(k);
+  for (const id of scan.started()) for (const k of withPrerequisites(id, quests)) if (k !== id) s.add(k);
   for (const id of running) s.delete(id);
   state.done[state.mode] = [...s];
   const p = (state.profile[state.mode] ??= {}), seen = scan.profile;
@@ -510,7 +512,7 @@ $('count').onclick = () => {
 $('box').onclick = () => {
   if (!counter?.map.size) return say(boxes.length ? 'Open the container in the game first.' : 'Scroll through your stash first.', true);
   boxes.push(counter);
-  counter = new StashCounter(boxes[0]);
+  counter = new StashCounter(boxes[0], boxes);
   $('count').textContent = 'Finish counting';
   if (last) show(last);
 };
