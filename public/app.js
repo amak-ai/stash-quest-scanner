@@ -348,6 +348,7 @@ function needCell(q, byId, withKeys, lead = null) {
 }
 
 /* ---------- quests ---------- */
+let unticked = null;
 function renderTotals() {
   const kinds = (f) => quests.filter((q) => q.needs.some((n) => f(n.kind))), ids = (f) => new Set(quests.flatMap((q) => q.needs.filter((n) => f(n.kind)).flatMap((n) => n.items))).size;
   const goods = (k) => k !== 'key' && k !== 'gear', key = (k) => k === 'key', done = doneSet(), miss = data.wiki?.notInMode?.[state.mode] || [];
@@ -361,6 +362,9 @@ function renderTotals() {
 }
 
 function renderQuests() {
+  const ticks = (state.done[state.mode] || []).length, undo = !ticks && unticked?.mode === state.mode;
+  $('untick').textContent = undo ? 'Undo: tick them again' : 'Untick all quests';
+  $('untick').disabled = !ticks && !undo;
   renderTotals();
   const done = doneSet(), term = $('search').value.trim().toLowerCase(), byId = new Map(items.map((i) => [i.id, i]));
   const open = new Set(activeQuests(quests, { ...state, done }));
@@ -422,6 +426,9 @@ async function readFrame(bitmap) {
       if (session !== qscan) return false;
     }
     if (!r) { session.status = 'Waiting for the task list of a trader.'; return false; }
+    // right after a click in the game the boxes can already be new while the list is still the old one
+    const view = [r.selected, r.show, r.locked].join();
+    if (stream && session.view !== view) { session.view = view; session.status = `Reading ${r.selected || 'the list'}...`; return true; }
     session.status = session.scan.add(r) === 'locked' ? 'Untick "Show locked" in the game, so that locked quests are not mistaken for finished ones.'
       : `Reading ${r.selected || 'the list'}: ${count(r.quests.length, 'quest')} in view, ${r.show ? 'with' : 'without'} completed ones.`;
     return true;
@@ -671,6 +678,13 @@ for (const [id, type] of [['mode', 'value'], ['faction', 'value'], ['fps', 'valu
     refresh();
   });
 }
+// one step back is kept, because ticking everything again by hand would take long
+$('untick').onclick = () => {
+  const now = state.done[state.mode] || [];
+  if (unticked?.mode === state.mode && !now.length) { state.done[state.mode] = unticked.list; unticked = null; }
+  else if (now.length) { unticked = { mode: state.mode, list: now }; state.done[state.mode] = []; }
+  refresh();
+};
 $('search').oninput = () => items && renderQuests();
 const tab = (name) => { if (name === 'kappa' && data) renderKappa(); for (const t of ['scan', 'quests', 'kappa', 'hideout']) { $(`tab-${t}`).setAttribute('aria-selected', t === name); $(`tab-${t}`).tabIndex = t === name ? 0 : -1; $(`view-${t}`).hidden = t !== name; } };
 $('tab-scan').onclick = () => tab('scan');
