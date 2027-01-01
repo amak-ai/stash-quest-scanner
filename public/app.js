@@ -16,7 +16,7 @@ const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const perMode = (v, good) => (isObj(v) ? Object.fromEntries(Object.entries(v).filter(([, x]) => good(x))) : {});
 const PROGRESS = { done: Array.isArray, handed: Array.isArray, profile: isObj, built: isObj };
 const readSaved = () => { try { const v = JSON.parse(localStorage.getItem(KEY)); return isObj(v) ? v : {}; } catch { return {}; } };
-const saved = readSaved(), DEFAULTS = { mode: 'regular', level: 0, faction: 'Any', kappa: false, keys: true, inverse: false, showdone: false, showpast: true, lootkeys: true, maybe: false, hideon: true, gear: false, fps: 2 };
+const saved = readSaved(), DEFAULTS = { mode: 'regular', level: 0, faction: 'Any', kappa: false, keys: true, inverse: false, showdone: false, showpast: true, lootkeys: true, maybe: false, hideon: true, gear: false, fps: 2, betaSeen: false };
 const state = { ...DEFAULTS };
 for (const [k, v] of Object.entries(DEFAULTS)) if (typeof saved[k] === typeof v || (k === 'fps' && Number(saved[k]))) state[k] = saved[k];
 if (![1, 2, 4].includes(Number(state.fps))) state.fps = DEFAULTS.fps;
